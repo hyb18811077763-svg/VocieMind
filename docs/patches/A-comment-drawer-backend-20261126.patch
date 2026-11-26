@@ -1,0 +1,184 @@
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/dto/MetricQuery.java b/backend/src/main/java/com/xiaomi/eagle/dto/MetricQuery.java
+--- a/backend/src/main/java/com/xiaomi/eagle/dto/MetricQuery.java	2026-11-26 17:03:50
++++ b/backend/src/main/java/com/xiaomi/eagle/dto/MetricQuery.java	2026-11-26 17:03:50
+@@ -60,6 +60,15 @@
+     /** 标签 ID（含子孙标签） */
+     private Long tagId;
+ 
++    /**
++     * 平台筛选（逗号分隔可多值）。
++     *
++     * <p>看板的「平台」维度读的是 ES 的 {@code source} 关键字（索引里没有 platform 字段），
++     * 所以这里必须落到 {@code source} 上；别再拿它跟渠道 {@code channelId} 混用——
++     * 渠道是关系库的 channel_id，平台是评论来源串，两者不是一回事。
++     */
++    private String platform;
++
+ 
+     /** 是否包含中评参与 PSI 分母 —— 按口径固定为 false（中评不进 PSI 分母） */
+     public boolean psiExcludeNeutral() {
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/search/es/EsProperties.java b/backend/src/main/java/com/xiaomi/eagle/search/es/EsProperties.java
+--- a/backend/src/main/java/com/xiaomi/eagle/search/es/EsProperties.java	2026-11-26 17:03:50
++++ b/backend/src/main/java/com/xiaomi/eagle/search/es/EsProperties.java	2026-11-26 17:03:50
+@@ -40,6 +40,14 @@
+     private String index = "eagle-mvp-reviews-v1";
+     private String alias = "eagle-mvp-reviews";
+ 
++    /**
++     * 读索引覆盖（可带通配，例如 {@code eagle-mvp-reviews-official-v2-sandbox-*}）。
++     *
++     * <p>为什么需要：看板/证据走的是 L6 的按月索引族，而口碑搜索读的是同步别名（v1）。
++     * 两套索引不是同一份数据，抽屉跳搜索就会出现「同一个范围两个总数」。留空=沿用别名（旧行为）。
++     */
++    private String readIndex = "";
++
+     /** 建连/请求超时。 */
+     private int connectTimeoutMs = 3000;
+     private int socketTimeoutMs = 15000;
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/search/es/EsReviewSearchPort.java b/backend/src/main/java/com/xiaomi/eagle/search/es/EsReviewSearchPort.java
+--- a/backend/src/main/java/com/xiaomi/eagle/search/es/EsReviewSearchPort.java	2026-11-26 17:03:50
++++ b/backend/src/main/java/com/xiaomi/eagle/search/es/EsReviewSearchPort.java	2026-11-26 17:03:50
+@@ -490,8 +490,12 @@
+     private JsonNode execute(ReviewIndexGateway gateway, ObjectNode body) {
+         long start = System.nanoTime();
+         ReviewReadScope.Source source = ReviewReadScope.current();
++        // 读索引覆盖：搜索页与看板证据必须读同一份索引，否则同一范围两边总数对不上
++        String target = properties.getReadIndex();
+         try {
+-            JsonNode response = gateway.search(body);
++            JsonNode response = (target == null || target.isBlank())
++                    ? gateway.search(body)
++                    : gateway.search(target.trim(), body);
+             ReviewReadScope.markEsUsed();
+             log.debug("es read source={} index={} took={}ms", source, gateway.alias(),
+                     (System.nanoTime() - start) / 1_000_000);
+@@ -525,6 +529,14 @@
+             addTerm(filters, "brandId", query.getBrandId());
+             addTerm(filters, "channelId", query.getChannelId());
+             addTerm(filters, "sentiment", query.getSentiment());
++            // 平台维度 = 索引里的 source 关键字（看板/证据都按 source 聚合，搜索页要对齐同一字段，
++            // 否则从看板跳过来的平台条件在这里被忽略，总数会比抽屉多）
++            List<String> platforms = splitPlatforms(query.getPlatform());
++            if (platforms.size() == 1) {
++                addTerm(filters, "source", platforms.get(0));
++            } else if (!platforms.isEmpty()) {
++                filters.addObject().putObject("terms").put("source", mapper.valueToTree(platforms));
++            }
+             Set<Long> categories = descendants(categoryRepository.findAll(), query.getCategoryId());
+             if (categories.size() == 1) {
+                 addTerm(filters, "categoryId", categories.iterator().next());
+@@ -565,6 +577,18 @@
+         }
+         ObjectNode term = filters.addObject().putObject("term");
+         term.set(field, mapper.valueToTree(value));
++    }
++
++    /** 平台参数按逗号拆开去空：单值用 term、多值用 terms，保持与看板 platforms 一致。 */
++    private List<String> splitPlatforms(String raw) {
++        if (raw == null || raw.isBlank()) {
++            return List.of();
++        }
++        return java.util.Arrays.stream(raw.split(","))
++                .map(String::trim)
++                .filter(s -> !s.isEmpty())
++                .distinct()
++                .toList();
+     }
+ 
+     private Set<Long> tagDescendants(Long tagId) {
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/service/CommentService.java b/backend/src/main/java/com/xiaomi/eagle/service/CommentService.java
+--- a/backend/src/main/java/com/xiaomi/eagle/service/CommentService.java	2026-11-26 17:03:50
++++ b/backend/src/main/java/com/xiaomi/eagle/service/CommentService.java	2026-11-26 17:03:50
+@@ -198,6 +198,16 @@
+                 if (query.getChannelId() != null) {
+                     ps.add(cb.equal(root.get("channelId"), query.getChannelId()));
+                 }
++                // 关系库这一列叫 source（评论来源串），与看板平台维度同源；空串不当作筛选
++                if (query.getPlatform() != null && !query.getPlatform().isBlank()) {
++                    List<String> plats = java.util.Arrays.stream(query.getPlatform().split(","))
++                            .map(String::trim).filter(s -> !s.isEmpty()).toList();
++                    if (plats.size() == 1) {
++                        ps.add(cb.equal(root.get("source"), plats.get(0)));
++                    } else if (!plats.isEmpty()) {
++                        ps.add(root.get("source").in(plats));
++                    }
++                }
+                 if (query.getBatchNo() != null && !query.getBatchNo().isBlank()) {
+                     ps.add(cb.equal(root.get("batchNo"), query.getBatchNo().trim()));
+                 }
+diff -ruN a/backend/src/main/resources/application.yml b/backend/src/main/resources/application.yml
+--- a/backend/src/main/resources/application.yml	2026-11-26 17:03:50
++++ b/backend/src/main/resources/application.yml	2026-11-26 17:03:50
+@@ -304,6 +304,9 @@
+       schema-version: ${EAGLE_ES_SCHEMA_VERSION:1}
+       # 旧请求（未带 datasetKey）兜底的数据集：服务端确定，不信任前端
+       default-dataset-key: ${EAGLE_ES_DEFAULT_DATASET_KEY:ds:美妆:demo}
++      # 读索引覆盖（留空=读上面的别名）。搜索页要与看板证据同源时必须指到同一索引族，
++      # 否则 v1 同步索引和 official 投影索引会给出两个总数。
++      read-index: ${EAGLE_ES_READ_INDEX:}
+       # 分批切换：search → statistics → ai → report → warning
+       read:
+         search: ${EAGLE_ES_READ_SEARCH:false}
+diff -ruN a/backend/src/test/java/com/xiaomi/eagle/test/search/EsReviewSearchPortTest.java b/backend/src/test/java/com/xiaomi/eagle/test/search/EsReviewSearchPortTest.java
+--- a/backend/src/test/java/com/xiaomi/eagle/test/search/EsReviewSearchPortTest.java	2026-11-26 17:03:50
++++ b/backend/src/test/java/com/xiaomi/eagle/test/search/EsReviewSearchPortTest.java	2026-11-26 17:03:50
+@@ -37,6 +37,7 @@
+     private EsProperties properties;
+     private EsReviewSearchPort port;
+     private final List<ObjectNode> captured = new ArrayList<>();
++    private final List<String> usedIndices = new ArrayList<>();
+ 
+     @BeforeEach
+     @SuppressWarnings("unchecked")
+@@ -49,6 +50,13 @@
+             captured.add(body.deepCopy());
+             return emptyResponse();
+         });
++        // 带索引覆盖时走 search(index, body)：把目标索引也记下来，验证没有读错索引
++        when(gateway.search(any(String.class), any(ObjectNode.class))).thenAnswer(invocation -> {
++            usedIndices.add(invocation.getArgument(0));
++            ObjectNode body = invocation.getArgument(1);
++            captured.add(body.deepCopy());
++            return emptyResponse();
++        });
+         ObjectProvider<ReviewIndexGateway> provider = mock(ObjectProvider.class);
+         when(provider.getIfAvailable()).thenReturn(gateway);
+ 
+@@ -107,6 +115,37 @@
+         assertTrue(body.toString().contains("\"datasetKey\":\"ds:美妆:demo\""));
+         assertTrue(body.toString().contains("\"bizDate\":{\"gte\":\"2026-11-21\",\"lte\":\"2026-11-21\"}"));
+         assertTrue(body.toString().contains("\"watermark\""), "水位来自索引，不是关系库");
++    }
++
++    @Test
++    void platformFilterFallsBackToSourceField() {
++        MetricQuery query = new MetricQuery();
++        query.setPlatform("http");
++        ReviewReadScope.with(ReviewReadScope.Source.SEARCH, () -> port.page(query, null, 1, 20));
++        String single = captured.get(0).toString();
++        // 索引里没有 platform 字段：平台条件必须打到 source 上，否则从看板跳过来平台条件被吞，
++        // 搜索页总数会比抽屉多（这正是「两个入口对不上」的根源）
++        assertTrue(single.contains("\"source\":\"http\""), single);
++
++        captured.clear();
++        MetricQuery multi = new MetricQuery();
++        multi.setPlatform("http, app");
++        ReviewReadScope.with(ReviewReadScope.Source.SEARCH, () -> port.page(multi, null, 1, 20));
++        String many = captured.get(0).toString();
++        assertTrue(many.contains("\"source\":[\"http\",\"app\"]"), many);
++    }
++
++    @Test
++    void readIndexOverrideKeepsSearchOnSameIndexAsEvidence() {
++        // 不配覆盖：仍然读同步别名（旧行为一字不变）
++        MetricQuery query = new MetricQuery();
++        ReviewReadScope.with(ReviewReadScope.Source.SEARCH, () -> port.page(query, null, 1, 20));
++        assertTrue(usedIndices.isEmpty(), "没配 read-index 时不该指定索引");
++
++        properties.setReadIndex("eagle-mvp-reviews-official-v2-sandbox-*");
++        ReviewReadScope.with(ReviewReadScope.Source.SEARCH, () -> port.page(query, null, 1, 20));
++        assertEquals(List.of("eagle-mvp-reviews-official-v2-sandbox-*"), usedIndices,
++                "配了覆盖就必须读同一索引族，否则抽屉与搜索页是两个总数");
+     }
+ 
+     @Test

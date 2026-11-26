@@ -1,0 +1,206 @@
+{
+  "dataset": {
+    "http": 200,
+    "data": {
+      "code": 0,
+      "message": "success",
+      "data": {
+        "industry": "美妆",
+        "simulated": true,
+        "datasetVersion": "beauty-demo-snapshot-v1/dd993710638d",
+        "commentCount": "5400",
+        "productCount": "6",
+        "categoryCount": "3",
+        "tagCount": "74",
+        "startDate": "2026-10-15",
+        "endDate": "2026-11-13",
+        "defaultStartDate": "2026-10-15",
+        "defaultEndDate": "2026-11-13",
+        "defaultScanDate": "2026-11-12"
+      },
+      "timestamp": 1794539079364
+    }
+  },
+  "overview": {
+    "http": 200,
+    "data": {
+      "code": 0,
+      "message": "success",
+      "data": {
+        "totalComments": "5400",
+        "goodCount": "4021",
+        "midCount": "540",
+        "badCount": "839",
+        "psi": 65.47,
+        "goodRate": 74.46,
+        "badRate": 15.54,
+        "appendCount": "0",
+        "industryAvgPsi": 65.47
+      },
+      "timestamp": 1794539079411
+    }
+  },
+  "overview_all": {
+    "http": 200,
+    "data": {
+      "code": 0,
+      "message": "success",
+      "data": {
+        "totalComments": "5400",
+        "goodCount": "4021",
+        "midCount": "540",
+        "badCount": "839",
+        "psi": 65.47,
+        "goodRate": 74.46,
+        "badRate": 15.54,
+        "appendCount": "0",
+        "industryAvgPsi": 65.47
+      },
+      "timestamp": 1794539079422
+    }
+  },
+  "search": {
+    "http": 200,
+    "total": "5400",
+    "good": "4021",
+    "mid": "540",
+    "bad": "839",
+    "psi": 65.47
+  },
+  "analysis_comments_total": 5400,
+  "keyword_baoshi": {
+    "total": "200",
+    "sample": "【模拟评论】演示护肤精华B，保湿体验不错，使用后脸部没有明显干燥感。 使用记录：30-17。"
+  },
+  "sentiment_bad": {
+    "total": "839",
+    "label": "差评"
+  },
+  "scan1": {
+    "http": 200,
+    "data": {
+      "code": 0,
+      "message": "success",
+      "data": {
+        "scanDate": "2026-11-12",
+        "created": 1,
+        "existing": 0,
+        "skipped": 0,
+        "message": "扫描完成：新增 1 条，已存在 0 条"
+      },
+      "timestamp": 1794539079495
+    }
+  },
+  "scan2": {
+    "http": 200,
+    "data": {
+      "code": 0,
+      "message": "success",
+      "data": {
+        "scanDate": "2026-11-12",
+        "created": 0,
+        "existing": 1,
+        "skipped": 0,
+        "message": "扫描完成：新增 0 条，已存在 1 条"
+      },
+      "timestamp": 1794539079501
+    }
+  },
+  "scan_today": {
+    "http": 400,
+    "data": {
+      "code": 400,
+      "message": "只能扫描上海时区已结束的完整日，不能扫描当天或未来：2026-11-13",
+      "timestamp": 1794539079505
+    }
+  },
+  "scan_future": {
+    "http": 400,
+    "data": {
+      "code": 400,
+      "message": "只能扫描上海时区已结束的完整日，不能扫描当天或未来：2026-11-20",
+      "timestamp": 1794539079508
+    }
+  },
+  "records": {
+    "http": 200,
+    "total": 1,
+    "first": {
+      "id": "1",
+      "ruleId": "1",
+      "ruleName": "护肤精华A差评率预警",
+      "dimension": "SKU",
+      "targetName": "演示护肤精华A",
+      "metricName": "差评率",
+      "metricValue": 60.0,
+      "threshold": 40.0,
+      "level": "HIGH",
+      "message": "商品 演示护肤精华A 在 2026-11-12 差评 18 / 共 30 条，差评率 60.0%，达到阈值 40.000%。",
+      "status": "NEW",
+      "createdAt": "2026-11-13T11:04:39.489946",
+      "factSnapshot": "{\"product\":\"演示护肤精华A\",\"goodCount\":\"9\",\"midCount\":\"3\",\"badCount\":\"18\",\"total\":\"30\",\"metric\":\"差评率\",\"metricValue\":60.0,\"threshold\":40.000,\"minSample\":20,\"windowStart\":\"2026-11-12\",\"windowEnd\":\"2026-11-12\"}",
+      "ruleSnapshot": "规则=护肤精华A差评率预警；类型=NEGATIVE_RATIO；阈值=40.000；minSample=20；窗口=1天",
+      "windowStart": "2026-11-12",
+      "windowEnd": "2026-11-12",
+      "alertType": "REPUTATION",
+      "version": "0"
+    }
+  },
+  "collect_denied": {
+    "http": 400,
+    "data": {
+      "code": 400,
+      "message": "该功能在美妆演示模式未启用：执行采集任务",
+      "timestamp": 1794539079513
+    }
+  },
+  "schedule_denied": {
+    "http": 400,
+    "data": {
+      "code": 400,
+      "message": "该功能在美妆演示模式未启用：立即执行采集调度",
+      "timestamp": 1794539079514
+    }
+  },
+  "categories": [
+    "护肤精华",
+    "粉底液",
+    "口红"
+  ],
+  "products": [
+    [
+      "演示护肤精华A",
+      null
+    ],
+    [
+      "演示护肤精华B",
+      null
+    ],
+    [
+      "演示粉底液A",
+      null
+    ],
+    [
+      "演示粉底液B",
+      null
+    ],
+    [
+      "演示口红A",
+      null
+    ],
+    [
+      "演示口红B",
+      null
+    ]
+  ],
+  "tag_count": 74,
+  "channels": [
+    "内部模拟渠道"
+  ],
+  "frontend_index": {
+    "http": 200,
+    "has_app": true,
+    "title_ok": true,
+    "len": 709
+  }
+}

@@ -1,0 +1,752 @@
+{
+  "snapshotVersion": "beauty-demo-snapshot-v1",
+  "taxonomyVersion": "beauty-demo-tags-v1",
+  "ruleVersion": "beauty-demo-filter-v1",
+  "payloadHash": "fa648db777c8ee979639409563f36a30d5500c653df6008cff41553c1f95c8fc",
+  "companies": [
+    {
+      "id": "beauty-demo-company",
+      "name": "演示美妆公司（模拟）",
+      "status": "ACTIVE"
+    }
+  ],
+  "brands": [
+    {
+      "id": "beauty-demo-brand",
+      "companyId": "beauty-demo-company",
+      "name": "演示美妆品牌（模拟）",
+      "status": "ACTIVE"
+    }
+  ],
+  "categories": [
+    {
+      "id": "beauty-demo-category-0",
+      "parentId": null,
+      "name": "护肤精华",
+      "level": 1,
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-category-1",
+      "parentId": null,
+      "name": "粉底液",
+      "level": 1,
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-category-2",
+      "parentId": null,
+      "name": "口红",
+      "level": 1,
+      "status": "ACTIVE"
+    }
+  ],
+  "products": [
+    {
+      "id": "beauty-demo-0-a",
+      "brandId": "beauty-demo-brand",
+      "categoryId": "beauty-demo-category-0",
+      "name": "演示护肤精华A",
+      "aliases": [],
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-0-b",
+      "brandId": "beauty-demo-brand",
+      "categoryId": "beauty-demo-category-0",
+      "name": "演示护肤精华B",
+      "aliases": [],
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-1-a",
+      "brandId": "beauty-demo-brand",
+      "categoryId": "beauty-demo-category-1",
+      "name": "演示粉底液A",
+      "aliases": [],
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-1-b",
+      "brandId": "beauty-demo-brand",
+      "categoryId": "beauty-demo-category-1",
+      "name": "演示粉底液B",
+      "aliases": [],
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-2-a",
+      "brandId": "beauty-demo-brand",
+      "categoryId": "beauty-demo-category-2",
+      "name": "演示口红A",
+      "aliases": [],
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-2-b",
+      "brandId": "beauty-demo-brand",
+      "categoryId": "beauty-demo-category-2",
+      "name": "演示口红B",
+      "aliases": [],
+      "status": "ACTIVE"
+    }
+  ],
+  "sourceProducts": [
+    {
+      "id": "beauty-demo-map-beauty-demo-0-a",
+      "channel": "OWN",
+      "sourceProductId": "beauty-demo-source-beauty-demo-0-a",
+      "skuId": "beauty-demo-0-a",
+      "shopId": null,
+      "sourceUrl": null,
+      "monitorEnabled": 0,
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-map-beauty-demo-0-b",
+      "channel": "OWN",
+      "sourceProductId": "beauty-demo-source-beauty-demo-0-b",
+      "skuId": "beauty-demo-0-b",
+      "shopId": null,
+      "sourceUrl": null,
+      "monitorEnabled": 0,
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-map-beauty-demo-1-a",
+      "channel": "OWN",
+      "sourceProductId": "beauty-demo-source-beauty-demo-1-a",
+      "skuId": "beauty-demo-1-a",
+      "shopId": null,
+      "sourceUrl": null,
+      "monitorEnabled": 0,
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-map-beauty-demo-1-b",
+      "channel": "OWN",
+      "sourceProductId": "beauty-demo-source-beauty-demo-1-b",
+      "skuId": "beauty-demo-1-b",
+      "shopId": null,
+      "sourceUrl": null,
+      "monitorEnabled": 0,
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-map-beauty-demo-2-a",
+      "channel": "OWN",
+      "sourceProductId": "beauty-demo-source-beauty-demo-2-a",
+      "skuId": "beauty-demo-2-a",
+      "shopId": null,
+      "sourceUrl": null,
+      "monitorEnabled": 0,
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-map-beauty-demo-2-b",
+      "channel": "OWN",
+      "sourceProductId": "beauty-demo-source-beauty-demo-2-b",
+      "skuId": "beauty-demo-2-b",
+      "shopId": null,
+      "sourceUrl": null,
+      "monitorEnabled": 0,
+      "status": "ACTIVE"
+    }
+  ],
+  "tags": [
+    {
+      "id": "beauty-demo-group-brand",
+      "parentId": "beauty-demo-module-3",
+      "level": 2,
+      "name": "品牌信任",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-coverage",
+      "parentId": "beauty-demo-module-0",
+      "level": 2,
+      "name": "遮瑕表现",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-delivery",
+      "parentId": "beauty-demo-module-1",
+      "level": 2,
+      "name": "物流运输",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-lasting",
+      "parentId": "beauty-demo-module-0",
+      "level": 2,
+      "name": "持妆表现",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-lipcolor",
+      "parentId": "beauty-demo-module-0",
+      "level": 2,
+      "name": "唇妆显色",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-lipfeel",
+      "parentId": "beauty-demo-module-0",
+      "level": 2,
+      "name": "唇部肤感",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-moisture",
+      "parentId": "beauty-demo-module-0",
+      "level": 2,
+      "name": "保湿体验",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-packaging",
+      "parentId": "beauty-demo-module-0",
+      "level": 2,
+      "name": "美妆包装",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-price",
+      "parentId": "beauty-demo-module-1",
+      "level": 2,
+      "name": "价格体验",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-scent",
+      "parentId": "beauty-demo-module-0",
+      "level": 2,
+      "name": "气味体验",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-service",
+      "parentId": "beauty-demo-module-2",
+      "level": 2,
+      "name": "售后服务",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-shade",
+      "parentId": "beauty-demo-module-0",
+      "level": 2,
+      "name": "底妆色号",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-texture",
+      "parentId": "beauty-demo-module-0",
+      "level": 2,
+      "name": "肤感质地",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-group-tolerance",
+      "parentId": "beauty-demo-module-0",
+      "level": 2,
+      "name": "使用耐受",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-module-0",
+      "parentId": null,
+      "level": 1,
+      "name": "产品",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-module-1",
+      "parentId": null,
+      "level": 1,
+      "name": "销售",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-module-2",
+      "parentId": null,
+      "level": 1,
+      "name": "服务受众",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-module-3",
+      "parentId": null,
+      "level": 1,
+      "name": "品牌宣传",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-brand",
+      "parentId": "beauty-demo-group-brand",
+      "level": 3,
+      "name": "品牌信任评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-coverage",
+      "parentId": "beauty-demo-group-coverage",
+      "level": 3,
+      "name": "遮瑕表现评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-delivery",
+      "parentId": "beauty-demo-group-delivery",
+      "level": 3,
+      "name": "物流运输评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-lasting",
+      "parentId": "beauty-demo-group-lasting",
+      "level": 3,
+      "name": "持妆表现评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-lipcolor",
+      "parentId": "beauty-demo-group-lipcolor",
+      "level": 3,
+      "name": "唇妆显色评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-lipfeel",
+      "parentId": "beauty-demo-group-lipfeel",
+      "level": 3,
+      "name": "唇部肤感评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-moisture",
+      "parentId": "beauty-demo-group-moisture",
+      "level": 3,
+      "name": "保湿体验评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-packaging",
+      "parentId": "beauty-demo-group-packaging",
+      "level": 3,
+      "name": "美妆包装评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-price",
+      "parentId": "beauty-demo-group-price",
+      "level": 3,
+      "name": "价格体验评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-scent",
+      "parentId": "beauty-demo-group-scent",
+      "level": 3,
+      "name": "气味体验评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-service",
+      "parentId": "beauty-demo-group-service",
+      "level": 3,
+      "name": "售后服务评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-shade",
+      "parentId": "beauty-demo-group-shade",
+      "level": 3,
+      "name": "底妆色号评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-texture",
+      "parentId": "beauty-demo-group-texture",
+      "level": 3,
+      "name": "肤感质地评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-object-tolerance",
+      "parentId": "beauty-demo-group-tolerance",
+      "level": 3,
+      "name": "使用耐受评价",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-brand-negative",
+      "parentId": "beauty-demo-object-brand",
+      "level": 4,
+      "name": "品牌信任负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-brand-none",
+      "parentId": "beauty-demo-object-brand",
+      "level": 4,
+      "name": "品牌信任提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-brand-positive",
+      "parentId": "beauty-demo-object-brand",
+      "level": 4,
+      "name": "品牌信任正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-coverage-negative",
+      "parentId": "beauty-demo-object-coverage",
+      "level": 4,
+      "name": "遮瑕表现负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-coverage-none",
+      "parentId": "beauty-demo-object-coverage",
+      "level": 4,
+      "name": "遮瑕表现提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-coverage-positive",
+      "parentId": "beauty-demo-object-coverage",
+      "level": 4,
+      "name": "遮瑕表现正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-delivery-negative",
+      "parentId": "beauty-demo-object-delivery",
+      "level": 4,
+      "name": "物流运输负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-delivery-none",
+      "parentId": "beauty-demo-object-delivery",
+      "level": 4,
+      "name": "物流运输提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-delivery-positive",
+      "parentId": "beauty-demo-object-delivery",
+      "level": 4,
+      "name": "物流运输正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-lasting-negative",
+      "parentId": "beauty-demo-object-lasting",
+      "level": 4,
+      "name": "持妆表现负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-lasting-none",
+      "parentId": "beauty-demo-object-lasting",
+      "level": 4,
+      "name": "持妆表现提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-lasting-positive",
+      "parentId": "beauty-demo-object-lasting",
+      "level": 4,
+      "name": "持妆表现正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-lipcolor-negative",
+      "parentId": "beauty-demo-object-lipcolor",
+      "level": 4,
+      "name": "唇妆显色负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-lipcolor-none",
+      "parentId": "beauty-demo-object-lipcolor",
+      "level": 4,
+      "name": "唇妆显色提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-lipcolor-positive",
+      "parentId": "beauty-demo-object-lipcolor",
+      "level": 4,
+      "name": "唇妆显色正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-lipfeel-negative",
+      "parentId": "beauty-demo-object-lipfeel",
+      "level": 4,
+      "name": "唇部肤感负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-lipfeel-none",
+      "parentId": "beauty-demo-object-lipfeel",
+      "level": 4,
+      "name": "唇部肤感提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-lipfeel-positive",
+      "parentId": "beauty-demo-object-lipfeel",
+      "level": 4,
+      "name": "唇部肤感正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-moisture-negative",
+      "parentId": "beauty-demo-object-moisture",
+      "level": 4,
+      "name": "保湿体验负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-moisture-none",
+      "parentId": "beauty-demo-object-moisture",
+      "level": 4,
+      "name": "保湿体验提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-moisture-positive",
+      "parentId": "beauty-demo-object-moisture",
+      "level": 4,
+      "name": "保湿体验正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-packaging-negative",
+      "parentId": "beauty-demo-object-packaging",
+      "level": 4,
+      "name": "美妆包装负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-packaging-none",
+      "parentId": "beauty-demo-object-packaging",
+      "level": 4,
+      "name": "美妆包装提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-packaging-positive",
+      "parentId": "beauty-demo-object-packaging",
+      "level": 4,
+      "name": "美妆包装正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-price-negative",
+      "parentId": "beauty-demo-object-price",
+      "level": 4,
+      "name": "价格体验负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-price-none",
+      "parentId": "beauty-demo-object-price",
+      "level": 4,
+      "name": "价格体验提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-price-positive",
+      "parentId": "beauty-demo-object-price",
+      "level": 4,
+      "name": "价格体验正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-scent-negative",
+      "parentId": "beauty-demo-object-scent",
+      "level": 4,
+      "name": "气味体验负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-scent-none",
+      "parentId": "beauty-demo-object-scent",
+      "level": 4,
+      "name": "气味体验提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-scent-positive",
+      "parentId": "beauty-demo-object-scent",
+      "level": 4,
+      "name": "气味体验正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-service-negative",
+      "parentId": "beauty-demo-object-service",
+      "level": 4,
+      "name": "售后服务负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-service-none",
+      "parentId": "beauty-demo-object-service",
+      "level": 4,
+      "name": "售后服务提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-service-positive",
+      "parentId": "beauty-demo-object-service",
+      "level": 4,
+      "name": "售后服务正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-shade-negative",
+      "parentId": "beauty-demo-object-shade",
+      "level": 4,
+      "name": "底妆色号负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-shade-none",
+      "parentId": "beauty-demo-object-shade",
+      "level": 4,
+      "name": "底妆色号提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-shade-positive",
+      "parentId": "beauty-demo-object-shade",
+      "level": 4,
+      "name": "底妆色号正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-texture-negative",
+      "parentId": "beauty-demo-object-texture",
+      "level": 4,
+      "name": "肤感质地负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-texture-none",
+      "parentId": "beauty-demo-object-texture",
+      "level": 4,
+      "name": "肤感质地提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-texture-positive",
+      "parentId": "beauty-demo-object-texture",
+      "level": 4,
+      "name": "肤感质地正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-tolerance-negative",
+      "parentId": "beauty-demo-object-tolerance",
+      "level": 4,
+      "name": "使用耐受负向",
+      "polarity": "NEGATIVE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-tolerance-none",
+      "parentId": "beauty-demo-object-tolerance",
+      "level": 4,
+      "name": "使用耐受提及",
+      "polarity": "NONE",
+      "status": "ACTIVE"
+    },
+    {
+      "id": "beauty-demo-tag-tolerance-positive",
+      "parentId": "beauty-demo-object-tolerance",
+      "level": 4,
+      "name": "使用耐受正向",
+      "polarity": "POSITIVE",
+      "status": "ACTIVE"
+    }
+  ],
+  "productRules": [],
+  "filterRules": []
+}

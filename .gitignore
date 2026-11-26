@@ -1,0 +1,51 @@
+# 本机编辑器与系统状态
+.DS_Store
+.idea/
+.run/
+*.iml
+.vscode/
+
+# 依赖、编译产物与浏览器测试缓存
+node_modules/
+target/
+dist/
+.playwright-cli/
+playwright-report/
+test-results/
+__pycache__/
+*.pyc
+
+# 凭据只保存在本机，通过环境变量载入
+.env
+.env.*
+!.env.example
+!.env.sample
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# 运行数据库、上传数据、日志与本机备份
+/data/
+/backend/data/
+/logs/
+*.log
+*.mv.db
+*.trace.db
+*.sqlite
+*.sqlite3
+*.db-shm
+*.db-wal
+backup*/
+_backup/
+*.bak
+*.tmp
+
+# 构建归档和本机临时响应
+*.jar
+*.class
+*.war
+*.7z
+/backend/s.json

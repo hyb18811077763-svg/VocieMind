@@ -1,0 +1,58 @@
+{
+  "schema": "voicemind-nlp-review/v1",
+  "exportedAt": "2026-11-26T10:50:01.906Z",
+  "document": {
+    "docId": "116",
+    "taskId": "1109",
+    "version": 2,
+    "sourceKind": "HUMAN",
+    "sourceLabel": "人工结论",
+    "model": "human",
+    "docStatus": "PASSED",
+    "generatedAt": "2026-11-26T18:45:45"
+  },
+  "task": {
+    "sku": "8003",
+    "govVersion": 15,
+    "sourceCommentId": "demo-8003-7",
+    "sourceKind": "PROD",
+    "publishTime": "2026-11-18 20:24:22",
+    "reviewStatus": "PASSED",
+    "tags": "屏幕素质,电池续航,相机画质",
+    "content": "屏幕显示细腻，续航一天没问题，拍照也很清晰。"
+  },
+  "baidu": {
+    "sentiment": "好评",
+    "confidence": 0.999958,
+    "status": ""
+  },
+  "gate": {
+    "reason": "TAG_UNMAPPED",
+    "reasonLabel": "标签无法映射到标签树",
+    "sentiment": "CONFIRMED_POSITIVE",
+    "tag": "TAG_UNCERTAIN",
+    "threshold": 0.75
+  },
+  "review": {
+    "available": true,
+    "decision": "PASS",
+    "operator": "hermes",
+    "note": "导出版本对账：人工结论 v2",
+    "checkedAt": "2026-11-26T18:45:44.774868",
+    "tags": [
+      "屏幕素质",
+      "电池续航",
+      "相机画质"
+    ]
+  },
+  "humanConclusion": {
+    "decision": "PASS",
+    "operator": "hermes",
+    "note": "导出版本对账：人工结论 v2",
+    "tags": [
+      "屏幕素质",
+      "电池续航",
+      "相机画质"
+    ]
+  }
+}

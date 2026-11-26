@@ -1,0 +1,14 @@
+schemaVersion: 1
+version: "runtime-v1"
+runtime:
+  provider: agentscope
+  agentEnabled: true
+  model: deepseek-chat
+  temperature: 0.0
+  maxOutputTokens: 2048
+  modelBudgetMs: 20000
+  requestTimeoutMs: 25000
+  maxToolCalls: 3
+  maxModelCalls: 4
+  historyTurns: 10
+  historyChars: 20000

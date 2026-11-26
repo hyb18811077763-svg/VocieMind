@@ -1,0 +1,55 @@
+{
+  "schema": "voicemind-nlp-review/v1",
+  "exportedAt": "2026-11-26T20:09:36+08:00",
+  "document": {
+    "docId": "155",
+    "taskId": "1178",
+    "version": 1,
+    "sourceKind": "DEEPSEEK",
+    "sourceLabel": "DeepSeek 复核",
+    "model": "deepseek-chat",
+    "docStatus": "PASSED",
+    "generatedAt": "2026-11-26T19:12:49"
+  },
+  "task": {
+    "sku": "P0071",
+    "govVersion": 1,
+    "sourceCommentId": "C003536",
+    "sourceKind": "PROD",
+    "publishTime": "2026-11-25T20:00:00",
+    "reviewStatus": "PASSED",
+    "tags": "",
+    "content": "模拟商品-充电宝-08款这次下单后，售前回答很热情，售后却一直不回复。"
+  },
+  "baidu": {
+    "sentiment": "差评",
+    "confidence": 0.700449,
+    "status": "DONE"
+  },
+  "gate": {
+    "reason": "LOW_CONFIDENCE",
+    "reasonLabel": "百度置信度低于阈值",
+    "sentiment": "SENTIMENT_UNCERTAIN",
+    "tag": "TAG_UNCERTAIN",
+    "threshold": 0.75
+  },
+  "review": {
+    "available": true,
+    "maskedContent": "模拟商品-充电宝-08款这次下单后，售前回答很热情，售后却一直不回复。",
+    "triggerReason": "LOW_CONFIDENCE",
+    "govVersion": 1,
+    "sourceCommentId": "C003536",
+    "checkedAt": "2026-11-26T19:12:49.302139",
+    "validated": true,
+    "deepseekDecision": "PASS",
+    "deepseekSentiment": -1,
+    "deepseekTags": [
+      "客服服务"
+    ],
+    "deepseekEvidence": [
+      "售前回答很热情，售后却一直不回复"
+    ],
+    "deepseekNote": "评论明确表达对售后不回复的不满，属于客服服务负面评价，情感为差评，证据充分。"
+  },
+  "humanConclusion": null
+}

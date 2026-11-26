@@ -1,0 +1,86 @@
+{
+  "sku": "TEST-9601",
+  "title": "联调用洁面乳",
+  "reviews": [
+    {
+      "sku": "TEST-9601",
+      "date": "2026-11-24",
+      "id": "test-review-001",
+      "content": "收到时瓶口漏液，外盒也湿了。",
+      "publishTime": "2026-11-24 10:30:00",
+      "score": 1
+    },
+    {
+      "sku": "TEST-9601",
+      "date": "2026-11-24",
+      "id": "test-review-002",
+      "content": "用了一周，皮肤没有刺痛，泡沫细腻，回购。",
+      "publishTime": "2026-11-24 11:05:00",
+      "score": 5
+    },
+    {
+      "sku": "TEST-9601",
+      "date": "2026-11-24",
+      "id": "test-review-003",
+      "content": "一般般，说不上好也说不上差。",
+      "publishTime": "2026-11-24 12:40:00",
+      "score": 3
+    },
+    {
+      "sku": "TEST-9601",
+      "date": "2026-11-24",
+      "id": "test-review-004",
+      "content": "",
+      "publishTime": "2026-11-24 13:15:00",
+      "score": 4
+    },
+    {
+      "sku": "TEST-9601",
+      "date": "2026-11-24",
+      "id": "test-review-003",
+      "content": "一般般，说不上好也说不上差。",
+      "publishTime": "2026-11-24 14:02:00",
+      "score": 3
+    },
+    {
+      "sku": "TEST-9601",
+      "date": "2026-11-24",
+      "id": "test-review-005",
+      "content": "包装挺好看，就是不知道敏感肌能不能用，先放着。",
+      "publishTime": "2026-11-24 15:20:00",
+      "score": 3
+    },
+    {
+      "sku": "TEST-9601",
+      "date": "2026-11-24",
+      "id": "test-review-006",
+      "content": "第二次买了，这次味道和上次不太一样，客服说批次不同。",
+      "publishTime": "2026-11-24 18:45:00",
+      "score": 2
+    },
+    {
+      "sku": "TEST-9601",
+      "date": "2026-11-24",
+      "id": "test-review-007",
+      "content": "洗面奶挤不出来，泵头卡住了，联系客服给换了新的，态度不错。",
+      "publishTime": "2026-11-24 21:10:00",
+      "score": 4
+    },
+    {
+      "sku": "TEST-9601",
+      "date": "2026-11-25",
+      "id": "test-review-008",
+      "content": "跨天边界样本：零点刚过就发的一条差评，瓶子有破损。",
+      "publishTime": "2026-11-25 00:05:00",
+      "score": 1
+    },
+    {
+      "sku": "TEST-9601",
+      "date": "2026-11-23",
+      "id": "test-review-009",
+      "content": "前一天样本，用来核对日期隔离不会被算进 11-24。",
+      "publishTime": "2026-11-23 09:00:00",
+      "score": 2
+    }
+  ]
+}

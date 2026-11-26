@@ -1,0 +1,858 @@
+# 查询范围编辑（B 组）：可编辑入口 + 摘要/提交同一份范围 + 单日显式 from=to + 后端 pinned 窗口
+# 依赖 A 组（A 先把两栏腾出来），在 A 之上应用
+--- a/frontend/src/views/AiChat.vue
++++ b/frontend/src/views/AiChat.vue
+@@ -53,7 +53,7 @@
+             </div>
+           </div>
+ 
+-          <div v-for="m in messages" :key="m.id" class="chat-row" :class="m.role === 'user' ? 'is-user' : 'is-ai'">
++          <div v-for="(m, mi) in messages" :key="m.id" class="chat-row" :class="m.role === 'user' ? 'is-user' : 'is-ai'">
+             <div v-if="m.role === 'user'" class="bubble bubble--user">{{ m.text }}</div>
+ 
+             <div v-else class="ai-card">
+@@ -73,6 +73,9 @@
+                 >停止</el-button>
+               </div>
+ 
++              <!-- 每条回答带自己的范围：之后改筛选不会改掉这条的历史口径 -->
++              <div v-if="cardScopeText(m, mi)" class="ai-card__scope">查询范围：{{ cardScopeText(m, mi) }}</div>
++
+               <div v-if="m.text && !m.conclusion" class="ai-card__stream">{{ m.text }}</div>
+ 
+               <template v-if="m.conclusion">
+@@ -175,13 +178,15 @@
+ 
+         <div class="chat-input">
+           <div class="chat-input__ctx">
+-            <!-- 与浮窗同一段渲染：提交前「本次范围」，后端确认后「已确认范围」 -->
+-            <!-- 与浮窗同一枚短标签：数据集显示名、商品、日期一屏可读，点开才是平台与原始标识 -->
+-            <div class="chat-input__scope">
+-              <AskScopeBar compact :pending="currentScope" :confirmed="confirmedScope" :frozen="isRunning || isSubmitting" />
+-            </div>
+-            <el-input v-model="ctxSku" size="small" clearable placeholder="商品（可空）" style="width: 150px" />
+-            <el-date-picker v-model="ctxDate" type="date" size="small" value-format="YYYY-MM-DD" placeholder="业务日（可空）" style="width: 150px" />
++            <!-- 一个入口：摘要标签点开就是设置面板（商品 / 单日或起止 / 平台），不再摆两排只读框 -->
++            <AskScopeEditor
++              class="chat-input__scope"
++              :scope="store.scope"
++              :frozen="isRunning || isSubmitting"
++              @apply="applyScope"
++            />
++            <!-- 摘要已经在标签里，这里只说标签放不下的事：数据集跟页头走 -->
++            <span class="chat-input__range-note">数据集跟随页头选择<span v-if="scopeNote"> · {{ scopeNote }}</span></span>
+           </div>
+           <div class="chat-input__row">
+             <el-input
+@@ -233,14 +238,15 @@
+ import { useAskStore } from '@/composables/useAskStore'
+ import { metricDisplay } from '@/utils/query.mjs'
+ import { visibleMetrics, hiddenMetricCount } from '@/utils/metrics.mjs'
+-import { candidateLabel } from '@/utils/askScope'
+-import AskScopeBar from '@/components/AskScopeBar.vue'
++import { candidateLabel, datasetLabel, scopeShortDate, scopeShortText } from '@/utils/askScope'
++import { chatApi, normalizeScope } from '@/api/chatApi'
++import AskScopeEditor from '@/components/AskScopeEditor.vue'
+ 
+ // 全站唯一问答状态：浮窗、这一页、研判追问共用同一个 requestId 和事件订阅
+ const store = useAskStore()
+ const {
+   messages, status, error, lastSeq, connection, cancel, retry,
+-  currentScope, confirmedScope, draftError, supplementing, applyCandidate, clarifyDraft,
++  currentScope, draftError, supplementing, applyCandidate, clarifyDraft,
+   // 会话与历史：sessionId 是共享 ref，选会话 / 新建 / 提交都会改它
+   sessionId, sessions, sessionsTotal, sessionsState, sessionsError,
+   historyState, historyError, historyHasOlder,
+@@ -252,9 +258,47 @@
+ const histOpen = ref(false)
+ const dataset = inject('dataset', null)
+ const question = ref('')
+-const ctxSku = ref(store.scope.sku || '')
+-const ctxDate = ref(store.scope.date || '')
+ const scrollEl = ref(null)
++/**
++ * 每条回答的范围：服务端只把范围写进请求记录（ai_v2_request.route_hint_json），
++ * 消息体里没存，所以按 requestId 回查一次并缓存。同一 id 只查一次，
++ * 失败就当没有范围（不阻塞卡片），切会话时缓存按 requestId 自然失效。
++ */
++const cardScopes = ref({})
++const scopePending = new Set()
++
++function requestIdOf(m, index) {
++  if (!m) return ''
++  if (m.requestId) return String(m.requestId)
++  if (m.role !== 'assistant') return ''
++  for (let i = Number(index) - 1; i >= 0; i -= 1) {
++    const prev = messages.value[i]
++    if (!prev) break
++    if (prev.role === 'user') return prev.requestId ? String(prev.requestId) : ''
++  }
++  return ''
++}
++
++function ensureCardScope(requestId) {
++  if (!requestId || cardScopes.value[requestId] || scopePending.has(requestId)) return
++  scopePending.add(requestId)
++  chatApi.detail(requestId)
++    .then((data) => {
++      const submitted = normalizeScope(data?.scope)
++      const confirmed = normalizeScope(data?.answer?.answer?.scope) || normalizeScope(data?.answer?.scope)
++      if (submitted || confirmed) {
++        cardScopes.value = { ...cardScopes.value, [requestId]: { submitted, confirmed } }
++      }
++    })
++    .catch(() => {})
++    .finally(() => scopePending.delete(requestId))
++}
++
++watch(messages, (list) => {
++  list.forEach((m, i) => {
++    if (m.role === 'assistant') ensureCardScope(requestIdOf(m, i))
++  })
++}, { immediate: true })
+ 
+ const suggestions = [
+   '这个系列最近 7 天的整体口碑怎么样？',
+@@ -312,22 +356,80 @@
+ 
+ watch(messages, scrollToBottom, { deep: true })
+ 
+-// 输入框与共享范围双向同步：研判中心带进来的 SKU/日期要能看见，user 改了也要进 store
+-watch([ctxSku, ctxDate], ([sku, date]) => store.setScope({ sku, date }))
+-watch(() => [store.scope.sku, store.scope.date], ([sku, date]) => {
+-  if (sku !== ctxSku.value) ctxSku.value = sku || ''
+-  if (date !== ctxDate.value) ctxDate.value = date || ''
++/** 范围面板的写回点：只写 store 那一份待提交范围，页面不再持有第二份 sku/date */
++function applyScope(patch) {
++  store.setScope(patch || {})
++}
++
++/** 输入框右侧的补充说明：数据集跟页头走，商品/日期由范围面板负责 */
++const scopeNote = computed(() => {
++  const s = store.scope || {}
++  // 商品/日期已在标签里，别在右边重复一遍；只补「没填会怎样」这一件事
++  return s.date || s.from || s.to ? '' : '未填日期按后端默认近 7 天'
+ })
++
++/**
++ * 单条回答自己的范围：优先用后端确认过的 receipt（raw.scope），
++ * 老记录没有就退回提问时冻结的 scope。绝不读 store.scope——那是下一轮的范围。
++ */
++function scopeLine(s) {
++  if (!s) return ''
++  const sku = s.sku || (Array.isArray(s.skus) ? s.skus[0] : '')
++  return scopeShortText({ ...s, sku, datasetKey: s.datasetKey || store.scope.datasetKey })
++    || datasetLabel(s.datasetKey || store.scope.datasetKey)
++}
++
++/**
++ * 卡片上的「这条回答查了什么范围」。
++ *
++ * 提交范围来自请求记录（ai_v2_request.scope，message 里没存），按 requestId 回查；
++ * 后端按问句改写过的窗口来自回执的 windowStart/windowEnd。
++ * 两者日期不一致时把冲突写出来——问句里的日期优先是既定规则，但用户必须能看见
++ * 「我先选了 11-19~25，后端按『这周』确认成 11-23~25」，否则复盘时又是一笔糊涂账。
++ */
++function cardScopeText(m, index) {
++  if (!m || m.role !== 'assistant') return ''
++  const requestId = requestIdOf(m, index)
++  const record = cardScopes.value[requestId] || {}
++  let submitted = record.submitted || normalizeScope(m.scope)
++  if (!submitted) {
++    for (let i = Number(index) - 1; i >= 0; i -= 1) {
++      const prev = messages.value[i]
++      if (prev && prev.role === 'user' && prev.scope) { submitted = normalizeScope(prev.scope); break }
++      if (prev && prev.role === 'user') break
++    }
++  }
++  const raw = m.raw || {}
++  const confirmed = normalizeScope(m.confirmedScope) || record.confirmed
++    || normalizeScope(m.confirmedWindow)
++    || (raw.windowStart && raw.windowEnd ? normalizeScope({ from: raw.windowStart, to: raw.windowEnd }) : null)
++    || normalizeScope(raw.scope)
++  const base = submitted || confirmed
++  if (!base) return ''
++  let text = scopeLine(base)
++  if (confirmed && submitted) {
++    // 只说差在哪：日期、商品；数据集页头选完就固定，不进这句
++    const diffs = []
++    if ((confirmed.from || '') !== (submitted.from || '') || (confirmed.to || '') !== (submitted.to || '')) {
++      const merged = { ...submitted, ...confirmed }
++      diffs.push(scopeShortDate(merged) || scopeLine(merged))
++    }
++    const skuOf = (x) => (x?.sku || (Array.isArray(x?.skus) ? x.skus[0] : '') || '')
++    if (skuOf(confirmed) && skuOf(confirmed) !== skuOf(submitted)) diffs.push(`SKU ${skuOf(confirmed)}`)
++    if (diffs.length) text += `（后端按问句确认为 ${diffs.join(' · ')}）`
++  }
++  return text
++}
+ 
+ /** 提交：空问题不发；上下文只带商品与业务日，不带历史消息 */
+ async function submit(preset) {
+   const text = String(preset || question.value || '').trim()
+   if (!text || isRunning.value || isSubmitting.value) return
+   question.value = ''
++  // 只带数据集：商品/日期/平台已写进 store.scope，ask 直接取那一份，
++  // 免得页面再传一遍、万一与摘要不一致就成了「显示一个范围、查另一个范围」
+   await store.ask(text, {
+-    datasetKey: dataset?.value?.datasetKey || store.scope.datasetKey,
+-    sku: ctxSku.value,
+-    date: ctxDate.value
++    datasetKey: dataset?.value?.datasetKey || store.scope.datasetKey
+   })
+   scrollToBottom()
+ }
+@@ -407,7 +509,7 @@
+ .chat-shell {
+   flex: 1;
+   display: grid;
+-  /* 历史 | 对话 | 说明。三栏都要 minmax(0,…)，否则长会话标题会把对话区挤没 */
++  /* 历史 | 对话。两列都要 minmax(0,…)，否则长会话标题会把对话区挤没 */
+   grid-template-columns: 232px minmax(0, 1fr);
+   gap: 14px;
+   min-height: 0;
+@@ -528,6 +630,11 @@
+   gap: 10px;
+   margin-bottom: 8px;
+ }
++.ai-card__scope {
++  margin: 0 0 6px;
++  color: #8a93a4;
++  font-size: 11.5px;
++}
+ .ai-card__stream {
+   white-space: pre-wrap;
+   line-height: 1.8;
+@@ -628,10 +735,16 @@
+ }
+ .chat-input__ctx {
+   display: flex;
+-  flex-wrap: wrap; /* 窄屏放不下时让商品/业务日换到下一行，而不是把日期框顶出卡片 */
++  flex-wrap: wrap; /* 窄屏放不下时让说明换到下一行，而不是把范围标签顶出卡片 */
+   align-items: center;
+   gap: 8px;
+   margin-bottom: 8px;
++}
++/* 范围标签 + 一句补充说明：数据只在 store 里存一份，这里只负责呈现入口 */
++.chat-input__range-note {
++  color: #8a93a4;
++  font-size: 11.5px;
++  min-width: 0;
+ }
+ .chat-input__row {
+   display: flex;
+@@ -652,8 +765,8 @@
+   margin-top: 8px;
+ }
+ .chat-input__scope {
+-  flex-basis: 100%;
+   min-width: 0;
++  max-width: 100%;
+ }
+ .muted {
+   color: #8a93a3;
+--- a/frontend/src/api/chatApi.js
++++ b/frontend/src/api/chatApi.js
+@@ -236,6 +236,13 @@
+     const version = Number(draftVersion)
+     // 显式给了会话（在历史会话里追问）就一律用它：只有「新建会话」才允许服务端再建一个
+     const explicitSession = String(sessionId || '').trim()
++    // 只选了「单日」时必须显式发成 from=to=该日：
++    // 后端把孤零零的 date 按「截至该日的 7 天窗」解释（AiRequestService.intentOf），
++    // 于是 11-04 会变成 10-29~11-04，数据集从 11-01 起就直接报「超出数据集区间」。
++    // 摘要写的是哪一天，提交就必须是那一天。
++    const day = String(date || '').trim()
++    const explicitFrom = from || (day && !to ? day : '')
++    const explicitTo = to || (day && !from ? day : '')
+     const body = {
+       sessionId: explicitSession || await chatApi.ensureSession(question),
+       requestId,
+@@ -245,8 +252,8 @@
+       sku: sku || undefined,
+       date: date || undefined,
+       // 区间/平台：没给就不传键，绝不传空串
+-      from: from || undefined,
+-      to: to || undefined,
++      from: explicitFrom || undefined,
++      to: explicitTo || undefined,
+       platforms: scopedPlatforms.length ? scopedPlatforms.map(String) : undefined,
+       context: context && Object.keys(context).length ? context : undefined,
+       draftId: draftId || undefined,
+--- a/frontend/src/composables/useChatRequest.js
++++ b/frontend/src/composables/useChatRequest.js
+@@ -297,6 +297,14 @@
+         msg.evidence = answer.evidence.length ? answer.evidence : msg.evidence
+         msg.dataStatus = answer.dataStatus
+         msg.dataStatusReasons = answer.dataStatusReasons
++        // 后端确认的取数窗口（G2 冻结后实际用的起止）：卡片底部「查询范围」用它，
++        // 只留两个日期，不把整份 raw 挂在消息上（raw 里还有证据/工具明细）
++        const ws = answer.raw?.windowStart || answer.raw?.windowEnd ? answer.raw : null
++        if (ws) msg.confirmedWindow = { from: ws.windowStart || '', to: ws.windowEnd || '' }
++        // 后端确认过的整份范围（含 skus / confirmed 标记）在 answer.answer.scope 里，
++        // 卡片上的「后端按问句确认为 …」就是拿它跟提交范围比的
++        const confirmed = answer.raw?.answer?.scope || answer.raw?.scope
++        if (confirmed) msg.confirmedScope = confirmed
+         if (answer.raw?.tools && Array.isArray(answer.raw.tools)) {
+           msg.tools = answer.raw.tools.map((t) => ({
+             name: t.name || t.tool,
+@@ -453,7 +461,9 @@
+     error.value = ''
+     status.value = 'SUBMITTING'
+     lastAsk = { question: text, context, ...scope, draftId, draftVersion }
+-    messages.value.push(reactive({
++    // 先把消息对象抓住：POST 回来之后要把 requestId 换成服务端那个，
++    // 否则卡片按「前一条 user 消息的 requestId」回查范围会拿客户端临时 id 去打 404
++    const userMsg = reactive({
+       id: uid('u'),
+       role: 'user',
+       text,
+@@ -462,7 +472,8 @@
+       // 否则回到同一个会话会把刚问的这句再显示一遍
+       requestId: requestId.value,
+       scope: { ...scope, platforms: [...scope.platforms] }
+-    }))
++    })
++    messages.value.push(userMsg)
+     activeId.value = uid('a')
+     const placeholder = ensureAssistant()
+     placeholder.stage = '提交中'
+@@ -490,6 +501,8 @@
+       // 新任务提交成功 = 旧草案已作废（服务端也会 discard）
+       clarifyDraft.value = null
+       requestId.value = submitted.requestId
++      userMsg.requestId = submitted.requestId
++      placeholder.requestId = submitted.requestId
+       lastSeq.value = 0
+       status.value = 'RUNNING'
+       placeholder.stage = '已受理，等待结果'
+--- a/backend/src/main/java/com/xiaomi/eagle/ai/AiIntentResolver.java
++++ b/backend/src/main/java/com/xiaomi/eagle/ai/AiIntentResolver.java
+@@ -74,6 +74,16 @@
+ 
+     public static Resolution resolve(String text, LocalDate day, LocalDate min, LocalDate max,
+                                      List<Product> products) {
++        return resolve(text, day, min, max, products, null);
++    }
++
++    /**
++     * @param pinned 页面（G2）已冻结的窗口，可为 null。给了就代表「范围已经定了」：
++     *               问句里明确点名的日期仍然优先，但「最近 7 天」这类相对说法不再自己另算一个窗口，
++     *               否则锚点前 7 天会跑出数据集，在范围校验处直接报错，连 pinned 覆盖的机会都没有。
++     */
++    public static Resolution resolve(String text, LocalDate day, LocalDate min, LocalDate max,
++                                     List<Product> products, LocalDate[] pinned) {
+         if (text == null || text.isBlank()) {
+             throw new BusinessException("text 不能为空");
+         }
+@@ -83,7 +93,10 @@
+         Product matched = AiQueryParser.matchProduct(t, list);
+         String keyword = firstHit(t, KEYWORDS);
+ 
+-        LocalDate[] range = AiQueryParser.resolveRange(text, day);
++        LocalDate[] asked = AiQueryParser.explicitRange(text, day);
++        LocalDate[] range = asked != null ? asked
++                : (pinned != null && pinned.length >= 2 && pinned[0] != null && pinned[1] != null
++                        ? pinned : AiQueryParser.resolveRange(text, day));
+         LocalDate start = range[0];
+         LocalDate end = range[1];
+         AiQueryParser.requireInRange(start, min, max);
+--- a/backend/src/main/java/com/xiaomi/eagle/ai/AiQueryParser.java
++++ b/backend/src/main/java/com/xiaomi/eagle/ai/AiQueryParser.java
+@@ -145,6 +145,42 @@
+         throw new BusinessException("日期格式不正确：「" + text + "」，请用 2026-11-12");
+     }
+ 
++    /**
++     * 问句里**明确**写了哪一天/哪两天时才返回，否则 null。
++     *
++     * <p>与 {@link #resolveRange} 的区别：这里不把「最近/本周/今天」这类相对说法算成窗口。
++     * 用途是「页面已经冻结了范围」时决定谁优先：问句里点名某天要以问句为准，
++     * 相对说法则让位给页面锁定的窗口（否则「最近」被解释成锚点前 7 天，
++     * 而锚点只是窗末日，就会出现 11-04 被算成 10-29~11-04、越出数据集直接报错）。
++     */
++    public static LocalDate[] explicitRange(String text, LocalDate day) {
++        String raw = text == null ? "" : text.trim();
++        String lower = raw.toLowerCase(Locale.ROOT);
++        Matcher iso = ISO_DATE.matcher(raw);
++        if (iso.find()) {
++            LocalDate parsed = LocalDate.of(Integer.parseInt(iso.group(1)),
++                    Integer.parseInt(iso.group(2)), Integer.parseInt(iso.group(3)));
++            return new LocalDate[]{parsed, parsed};
++        }
++        Matcher shortDate = SHORT_DATE.matcher(raw);
++        if (shortDate.find()) {
++            int month = Integer.parseInt(shortDate.group(1));
++            int dayOfMonth = Integer.parseInt(shortDate.group(2));
++            if (month >= 1 && month <= 12 && dayOfMonth >= 1 && dayOfMonth <= 31) {
++                LocalDate parsed = LocalDate.of(day.getYear(), month, dayOfMonth);
++                return new LocalDate[]{parsed, parsed};
++            }
++        }
++        if (lower.contains("yesterday") || raw.contains("昨天")) {
++            LocalDate yesterday = day.minusDays(1);
++            return new LocalDate[]{yesterday, yesterday};
++        }
++        if (lower.contains("today") || raw.contains("今天")) {
++            return new LocalDate[]{day, day};
++        }
++        return null;
++    }
++
+     public static void requireInRange(LocalDate date, LocalDate min, LocalDate max) {
+         if (date == null) {
+             throw new BusinessException("日期不能为空");
+--- a/backend/src/main/java/com/xiaomi/eagle/ai/AiDemoService.java
++++ b/backend/src/main/java/com/xiaomi/eagle/ai/AiDemoService.java
+@@ -1267,15 +1267,19 @@
+         List<Product> products = productRepository.findAll();
+         // 旧引擎自己解析出来的是「一个范围」，G2 冻结的是「另一个范围」——这就是同一问题两套数字的来源。
+         // 上下文里带了 from/to（V2 冻结后传下来的）时，一律以它为准，意图/商品识别照旧。
++        // 注意：必须在解析**之前**把窗口传进去。先按问句算一遍再覆盖，
++        // 「最近 7 天」会先按窗末日倒推 7 天去校验，单日范围（11-04）直接变成 10-29 报越界。
++        LocalDate[] pinned = context != null && context.getFrom() != null && context.getTo() != null
++                ? new LocalDate[]{context.getFrom(), context.getTo()} : null;
+         try {
+             AiIntentResolver.Resolution r = AiIntentResolver.resolve(text, day,
+-                    dataset.getStartDate(), dataset.getEndDate(), products);
++                    dataset.getStartDate(), dataset.getEndDate(), products, pinned);
+             boolean scopeAsk = text.contains("什么商品") || text.contains("整体") || text.contains("全盘");
+             if (r.skuName() == null && r.category() == null && !scopeAsk
+                     && context != null && StringUtils.hasText(context.getSku())) {
+                 try {
+                     AiIntentResolver.Resolution withSku = AiIntentResolver.resolve(text + " " + context.getSku(),
+-                            day, dataset.getStartDate(), dataset.getEndDate(), products);
++                            day, dataset.getStartDate(), dataset.getEndDate(), products, pinned);
+                     if (withSku.skuName() != null) {
+                         return pinnedRange(withSku, context);
+                     }
+@@ -1287,7 +1291,7 @@
+         } catch (BusinessException e) {
+             if (context != null && StringUtils.hasText(context.getSku())) {
+                 return pinnedRange(AiIntentResolver.resolve(text + " " + context.getSku(), day,
+-                        dataset.getStartDate(), dataset.getEndDate(), products), context);
++                        dataset.getStartDate(), dataset.getEndDate(), products, pinned), context);
+             }
+             throw e;
+         }
+--- a/backend/src/test/java/com/xiaomi/eagle/ai/AiIntentResolverTest.java
++++ b/backend/src/test/java/com/xiaomi/eagle/ai/AiIntentResolverTest.java
+@@ -98,6 +98,45 @@
+         assertEquals(true, error.getMessage().contains("超出数据集区间"));
+     }
+ 
++    /**
++     * 页面已经冻结成单日时，「最近」不能再自己按锚点往前数 7 天。
++     *
++     * <p>这是真实踩到的坑：编辑器选 2026-11-04 → 冻结窗口 11-04~11-04 →
++     * 旧引擎把「最近」解释成 10-29~11-04 → 数据集从 11-01 起 → 直接报「超出数据集区间」，
++     * 用户看到的是一次莫名其妙的失败。窗口必须先用冻结值，再校验。
++     */
++    @Test
++    void pinnedSingleDayWinsOverRelativeWeekWord() {
++        LocalDate day = LocalDate.of(2026, 11, 4);
++        AiIntentResolver.Resolution resolution = AiIntentResolver.resolve("这个范围最近的差评主要在哪",
++                day, LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 26), products(),
++                new LocalDate[]{day, day});
++        // 句子里有「最近」→ 意图判成 TREND（旧规则如此，这里不动意图映射，只钉范围）
++        assertEquals(AiIntentResolver.Intent.TREND, resolution.intent());
++        assertEquals(day, resolution.start());
++        assertEquals(day, resolution.end());
++    }
++
++    /** 问句里点名了某天，仍以问句为准：页面范围不能把用户明确写的日期改掉。 */
++    @Test
++    void explicitDateInQuestionStillWinsOverPinned() {
++        LocalDate pinnedDay = LocalDate.of(2026, 11, 4);
++        AiIntentResolver.Resolution resolution = AiIntentResolver.resolve("11-02 整体怎么样",
++                pinnedDay, LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 26), products(),
++                new LocalDate[]{pinnedDay, pinnedDay});
++        assertEquals(LocalDate.of(2026, 11, 2), resolution.start());
++    }
++
++    /** 没有冻结窗口时保持旧语义：「最近」仍是锚点前 7 天（这里锚点=末日，故意越界以证明没被悄悄改掉）。 */
++    @Test
++    void relativeWindowStillExpandsWithoutPinned() {
++        LocalDate day = LocalDate.of(2026, 11, 4);
++        BusinessException error = assertThrows(BusinessException.class,
++                () -> AiIntentResolver.resolve("最近差评主要在哪", day,
++                        LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 26), products()));
++        assertEquals(true, error.getMessage().contains("超出数据集区间"));
++    }
++
+     @Test
+     void mapsPresetQuestionsToIntents() {
+         assertEquals(AiIntentResolver.Intent.SKU_STATUS, AiIntentResolver.forQuestion("Q1"));
+--- a/backend/src/test/java/com/xiaomi/eagle/ai/AiQueryParserTest.java
++++ b/backend/src/test/java/com/xiaomi/eagle/ai/AiQueryParserTest.java
+@@ -7,11 +7,24 @@
+ import java.util.List;
+ 
+ import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertNull;
+ import static org.junit.jupiter.api.Assertions.assertThrows;
+ import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
+ /** 日期 / 商品 / 品类解析：规则链路与工具接口共用，必须钉死。 */
+ class AiQueryParserTest {
++
++    /** explicitRange 只认「明确日期」；相对说法返回 null，好让调用方决定跟谁走。 */
++    @Test
++    void explicitRangeIgnoresRelativeWords() {
++        LocalDate day = LocalDate.of(2026, 11, 4);
++        assertNull(AiQueryParser.explicitRange("这个范围最近的差评主要在哪", day));
++        assertNull(AiQueryParser.explicitRange("本周整体怎么样", day));
++        LocalDate[] iso = AiQueryParser.explicitRange("2026-11-04 差评呢", day);
++        assertEquals(LocalDate.of(2026, 11, 4), iso[0]);
++        LocalDate[] shortDate = AiQueryParser.explicitRange("11-02 整体怎么样", day);
++        assertEquals(LocalDate.of(2026, 11, 2), shortDate[0]);
++    }
+ 
+     private static final LocalDate DAY = LocalDate.of(2026, 11, 12);
+     private static final LocalDate MIN = LocalDate.of(2026, 10, 15);
+--- /dev/null
++++ b/frontend/src/components/AskScopeEditor.vue
+@@ -0,0 +1,344 @@
++<script setup>
++import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
++import { dimensionApi } from '@/api'
++import { datasetLabel, scopeDateText, scopeShortText } from '@/utils/askScope'
++
++/**
++ * 完整页的「查询范围」入口：一枚可点的摘要标签 + 一个可编辑面板。
++ *
++ * 为什么单独做一个组件而不改 AskScopeBar：
++ * - 浮窗与历史回答需要的是**只读**展示（同一段渲染，别处不能顺手改范围）；
++ * - 完整页需要编辑，但编辑结果只能写回 useAskStore 的那一份待提交范围。
++ * 两者职责不同，混在一个组件里迟早出现「浮窗也能改范围」的越界。
++ *
++ * 面板打开时才把 store 的值复制进草稿：点「取消」只要关掉面板，
++ * 草稿丢弃即可，绝不会出现「改了一半没应用却已经生效」。
++ */
++const props = defineProps({
++  /** 待提交范围（useAskStore.scope 的副本） */
++  scope: { type: Object, default: () => ({}) },
++  /** 后端确认范围：有就说明上一轮实际按它取数 */
++  confirmed: { type: Object, default: null },
++  /** 请求进行中：本轮范围已冻结，这里改的只影响下一轮 */
++  frozen: { type: Boolean, default: false }
++})
++
++const emit = defineEmits(['apply'])
++
++const visible = ref(false)
++const draft = ref({ sku: '', mode: 'day', date: '', from: '', to: '', platforms: [] })
++const error = ref('')
++const platformOptions = ref([])
++
++const datasetText = computed(() => datasetLabel(props.scope?.datasetKey))
++const short = computed(() => scopeShortText(props.scope) || datasetText.value)
++// 输入区的范围永远是「下一次」要用的那一份：正在跑的时候说冻结，
++// 跑完之后不能还挂着「待提交」——那句话在用户眼里等于「刚才那次还没提交」
++const badge = computed(() => {
++  if (props.frozen) return '本轮已冻结'
++  return props.confirmed ? '已确认' : '下一次'
++})
++const dateText = computed(() => scopeDateText(props.scope) || '未限日期')
++/** 区间控件只认 [from, to] 数组；从草稿派生，避免再维护第三份状态 */
++const rangeValue = computed(() => (draft.value.from && draft.value.to ? [draft.value.from, draft.value.to] : []))
++
++/** 打开面板：把当前范围抄进草稿（单日/区间按现有字段判断，空字段不倒填） */
++function copyDraft() {
++  const s = props.scope || {}
++  const hasRange = !!(s.from || s.to)
++  draft.value = {
++    sku: s.sku || '',
++    mode: hasRange ? 'range' : 'day',
++    date: s.date || '',
++    from: s.from || '',
++    to: s.to || '',
++    platforms: Array.isArray(s.platforms) ? [...s.platforms] : []
++  }
++  error.value = ''
++}
++
++/**
++ * 可见状态只有一个来源：el-popover 自己的开关。
++ *
++ * 之前标签上还挂了一个 @click="visible = true"，等于两套开关同时写同一个布尔值——
++ * 点「取消」把它置 false，紧接着 popover 的 click 处理又抬回 true，面板就关不掉了。
++ * 现在点击/点外部全交给 popover，本组件只在打开时抄草稿、送焦点，关闭时还焦点。
++ */
++watch(visible, (open) => {
++  if (open) {
++    copyDraft()
++    focusPanel()
++  } else {
++    returnFocus()
++  }
++})
++
++/**
++ * 面板是 el-popover（内容 teleport 到 body 末尾），键盘 Tab 从标签往后走会直接跳到输入框/侧栏，
++ * 永远进不了面板。所以打开后主动把焦点送进面板，关掉再还给标签——
++ * 否则「能用键盘改范围」只是句口号，实际按 Tab 十几次都到不了「应用」。
++ */
++const chipEl = ref(null)
++const anchorEl = ref(null)
++const panelEl = ref(null)
++
++/** 打开后把焦点送进面板；v-if 渲染完才有 DOM，所以等 nextTick */
++function focusPanel() {
++  nextTick(() => {
++    const first = panelEl.value?.querySelector('input')
++    if (first) first.focus()
++  })
++}
++
++function toggle() {
++  visible.value = !visible.value
++}
++
++/** 点面板以外的地方 = 放弃这次改动（与「取消」同一语义，不静默生效） */
++function onDocumentMouseDown(event) {
++  if (!visible.value) return
++  if (anchorEl.value && !anchorEl.value.contains(event.target)) cancel()
++}
++
++onMounted(() => document.addEventListener('mousedown', onDocumentMouseDown))
++onBeforeUnmount(() => document.removeEventListener('mousedown', onDocumentMouseDown))
++
++function returnFocus() {
++  nextTick(() => {
++    const el = chipEl.value?.$el || chipEl.value
++    if (el && typeof el.focus === 'function') el.focus()
++  })
++}
++
++// 切换日期模式是互斥的：留两套值会让提交时同时带 date 与 from/to，后端只能猜一个
++watch(() => draft.value.mode, (mode) => {
++  if (mode === 'day') {
++    draft.value.from = ''
++    draft.value.to = ''
++  } else {
++    draft.value.date = ''
++  }
++})
++
++function apply() {
++  const d = draft.value
++  const sku = String(d.sku || '').trim()
++  let patch = { sku }
++  if (d.mode === 'day') {
++    patch = { ...patch, date: String(d.date || ''), from: '', to: '' }
++  } else {
++    // 区间只选了一端不算区间：宁可让人补完，也不要把「11-04 至 空」发出去
++    if (!d.from || !d.to) {
++      error.value = '起止日期要都选，或切回「单日」'
++      return
++    }
++    if (d.from > d.to) {
++      error.value = '开始日期不能晚于结束日期'
++      return
++    }
++    patch = { ...patch, date: '', from: d.from, to: d.to }
++  }
++  patch.platforms = Array.isArray(d.platforms) ? d.platforms.filter(Boolean) : []
++  error.value = ''
++  emit('apply', patch)
++  visible.value = false
++}
++
++function cancel() {
++  error.value = ''
++  visible.value = false
++}
++
++onMounted(async () => {
++  const opts = await dimensionApi.filters().catch(() => null)
++  platformOptions.value = (opts?.channels || []).map((c) => c.name).filter(Boolean)
++})
++</script>
++
++<template>
++  <!--
++    面板用自带定位的 div，不用 el-popover：
++    popover 的内容会 teleport 到 body 末尾，键盘 Tab 永远进不去面板；
++    而且它的内部开关和组件的 visible 会互相抢，点「取消」关不掉。
++    这里自己管开关（点击标签、点外部、Esc）+ 自带锚点定位，键盘与鼠标走同一条路。
++  -->
++  <div ref="anchorEl" class="range-anchor">
++    <button
++      ref="chipEl"
++      type="button"
++      class="range-chip"
++      :class="{ 'is-frozen': frozen }"
++      :aria-label="`查询范围：${short}，点击修改`"
++      :aria-expanded="visible ? 'true' : 'false'"
++      :title="`${short}（${badge}）`"
++      @click="toggle"
++    >
++      <span class="range-chip__label">查询范围</span>
++      <span class="range-chip__text">{{ short }}</span>
++      <span class="range-chip__badge">{{ badge }}</span>
++      <span class="range-chip__edit" aria-hidden="true">修改</span>
++    </button>
++
++    <div
++      v-if="visible"
++      ref="panelEl"
++      class="scope-editor"
++      role="dialog"
++      aria-label="查询范围"
++      @keydown.esc.stop.prevent="cancel"
++    >
++      <div class="scope-editor__title">查询范围</div>
++      <div class="scope-editor__row">
++        <span class="scope-editor__label">数据集</span>
++        <span class="scope-editor__static">{{ datasetText }}</span>
++      </div>
++      <div class="scope-editor__row">
++        <span class="scope-editor__label">商品</span>
++        <el-input v-model="draft.sku" size="small" clearable placeholder="留空 = 全部商品" />
++      </div>
++      <div class="scope-editor__row">
++        <span class="scope-editor__label">日期</span>
++        <el-radio-group v-model="draft.mode" size="small">
++          <el-radio-button label="day">单日</el-radio-button>
++          <el-radio-button label="range">起止</el-radio-button>
++        </el-radio-group>
++      </div>
++      <div class="scope-editor__row">
++        <span class="scope-editor__label"></span>
++        <el-date-picker
++          v-if="draft.mode === 'day'"
++          v-model="draft.date"
++          type="date"
++          size="small"
++          value-format="YYYY-MM-DD"
++          placeholder="留空 = 后端默认近 7 天"
++          style="width: 100%"
++        />
++        <el-date-picker
++          v-else
++          :model-value="rangeValue"
++          type="daterange"
++          size="small"
++          value-format="YYYY-MM-DD"
++          range-separator="至"
++          start-placeholder="开始"
++          end-placeholder="结束"
++          style="width: 100%"
++          @update:model-value="(v) => { draft.from = v?.[0] || ''; draft.to = v?.[1] || '' }"
++        />
++      </div>
++      <div class="scope-editor__row">
++        <span class="scope-editor__label">平台</span>
++        <el-select
++          v-model="draft.platforms"
++          multiple
++          collapse-tags
++          collapse-tags-tooltip
++          filterable
++          allow-create
++          clearable
++          size="small"
++          placeholder="不限平台"
++          style="width: 100%"
++        >
++          <el-option v-for="p in platformOptions" :key="p" :label="p" :value="p" />
++        </el-select>
++      </div>
++
++      <p class="scope-editor__hint">
++        {{ frozen ? '正在生成回答：这里改的范围只用于下一轮，本轮已冻结。' : '应用后立即更新上面的摘要；未填日期按后端默认近 7 天。' }}
++      </p>
++      <p v-if="error" class="scope-editor__error">{{ error }}</p>
++
++      <div class="scope-editor__actions">
++        <el-button size="small" @click="cancel">取消</el-button>
++        <el-button size="small" type="primary" @click="apply">应用</el-button>
++      </div>
++    </div>
++  </div>
++</template>
++
++<style scoped>
++/* 面板贴在标签上方，左对齐；宽度固定 360，窄屏时跟着视口收 */
++.range-anchor { position: relative; display: inline-flex; max-width: 100%; }
++.scope-editor {
++  position: absolute;
++  left: 0;
++  bottom: calc(100% + 8px);
++  z-index: 40;
++  box-sizing: border-box;
++  width: 360px;
++  max-width: min(360px, calc(100vw - 48px));
++  padding: 12px;
++  background: #fff;
++  border: 1px solid #e3e8f0;
++  border-radius: 10px;
++  box-shadow: 0 10px 28px rgba(8, 13, 23, 0.14);
++}
++.range-chip {
++  display: inline-flex;
++  align-items: center;
++  gap: 6px;
++  max-width: 100%;
++  padding: 3px 8px;
++  font-size: 12px;
++  line-height: 1.5;
++  color: #1f2937;
++  text-align: left;
++  background: #f4f7fd;
++  border: 1px solid #e2e9f6;
++  border-radius: 999px;
++  cursor: pointer;
++}
++.range-chip:hover { border-color: #315dda; color: #315dda; }
++.range-chip:focus-visible { outline: 2px solid #315dda; outline-offset: 1px; }
++.range-chip.is-frozen { background: #f7f9fc; border-style: dashed; }
++.range-chip__label { color: #64748b; font-weight: 600; }
++.range-chip__text {
++  min-width: 0;
++  overflow: hidden;
++  text-overflow: ellipsis;
++  white-space: nowrap;
++}
++.range-chip__badge {
++  flex-shrink: 0;
++  padding: 0 6px;
++  font-size: 10.5px;
++  color: #315dda;
++  background: #eaf1ff;
++  border-radius: 999px;
++}
++.range-chip__edit { flex-shrink: 0; color: #315dda; }
++
++.scope-editor__title {
++  margin-bottom: 8px;
++  font-size: 13px;
++  font-weight: 600;
++  color: #1f2937;
++}
++.scope-editor__row {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  margin-bottom: 8px;
++}
++.scope-editor__label {
++  flex: 0 0 48px;
++  font-size: 12px;
++  color: #8a93a4;
++}
++.scope-editor__static { font-size: 12.5px; color: #1f2937; }
++.scope-editor__hint {
++  margin: 4px 0 0;
++  font-size: 11.5px;
++  line-height: 1.6;
++  color: #8a93a4;
++}
++.scope-editor__error { margin: 4px 0 0; font-size: 12px; color: #dc2626; }
++.scope-editor__actions {
++  display: flex;
++  justify-content: flex-end;
++  gap: 8px;
++  margin-top: 10px;
++}
++</style>

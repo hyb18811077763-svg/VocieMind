@@ -1,0 +1,654 @@
+— 全部商品范围（后端能力，可单独上线；不带 scopeMode 的请求行为完全不变）
+--- a/backend/src/main/java/com/xiaomi/eagle/query/QueryRequest.java
++++ b/backend/src/main/java/com/xiaomi/eagle/query/QueryRequest.java
+@@ -14,6 +14,10 @@
+  *
+  * <p>商品定位四选一：{@code sku / spu / series / alias}，同时给多个直接报错——
+  * 「又给 sku 又给系列」时选哪个都是猜。
++ *
++ * <p>第五种范围是 {@code scopeMode=ALL_PRODUCTS}（全部商品）：不与四选一同时出现，
++ * 由服务端把当前可查询的商品全集解析成显式 sku 集合。为什么不直接「不带 sku 就不加过滤」：
++ * 那样等于放弃授权范围，ES 会把数据集里所有商品都算进来（含没有权限的商品）。
+  */
+ public record QueryRequest(String datasetKey,
+                            String sku,
+@@ -32,7 +36,11 @@
+                            Boolean compare,
+                            Integer page,
+                            Integer size,
+-                           String requestId) {
++                           String requestId,
++                           String scopeMode) {
++
++    /** 全部商品模式的显式取值。 */
++    public static final String ALL_PRODUCTS = "ALL_PRODUCTS";
+ 
+     public QueryRequest {
+         platforms = platforms == null ? List.of() : List.copyOf(platforms);
+@@ -40,8 +48,42 @@
+         tagIds = tagIds == null ? List.of() : List.copyOf(tagIds);
+     }
+ 
+-    /** 商品定位（四选一）。 */
++    /** 是否「全部商品」范围（显式声明，不靠字段缺失推断）。 */
++    public boolean allProducts() {
++        return scopeMode != null && ALL_PRODUCTS.equalsIgnoreCase(scopeMode.trim());
++    }
++
++    /** 规范化的范围模式：未声明时为 SINGLE_PRODUCT。 */
++    public String scopeModeName() {
++        return allProducts() ? ALL_PRODUCTS : "SINGLE_PRODUCT";
++    }
++
++    /**
++     * 范围模式自校验：未知模式、全局与单品条件混用都在这里拒绝。
++     *
++     * <p>必须独立成方法并在解析之前调用：如果只在 {@link #productQuery()} 里校验，
++     * 全局模式根本不会走 productQuery，{@code scopeMode=ALL_PRODUCTS&sku=9601} 就会被静默当成全局。
++     */
++    public void validateScope() {
++        if (scopeMode != null && !scopeMode.isBlank()
++                && !ALL_PRODUCTS.equalsIgnoreCase(scopeMode.trim())
++                && !"SINGLE_PRODUCT".equalsIgnoreCase(scopeMode.trim())) {
++            // 不认识的范围模式必须报错：静默按单品处理会让「全部商品」变成一个商品的数字
++            throw new IllegalArgumentException("不支持的 scopeMode：" + scopeMode
++                    + "（只支持 " + ALL_PRODUCTS + " / SINGLE_PRODUCT）");
++        }
++        if (allProducts() && (hasText(sku) || hasText(spu) || hasText(series) || hasText(alias))) {
++            throw new IllegalArgumentException("scopeMode=" + ALL_PRODUCTS
++                    + " 与 sku / spu / series / alias 互斥，不要同时给");
++        }
++    }
++
++    /** 商品定位（四选一）；全部商品模式返回 null，由调用方走全集解析。 */
+     public ProductQuery productQuery() {
++        validateScope();
++        if (allProducts()) {
++            return null;
++        }
+         int provided = 0;
+         ProductQuery query = null;
+         if (hasText(sku)) {
+--- a/backend/src/main/java/com/xiaomi/eagle/query/QueryService.java
++++ b/backend/src/main/java/com/xiaomi/eagle/query/QueryService.java
+@@ -88,7 +88,12 @@
+                     + properties.getMaxRangeDays() + " 天");
+         }
+ 
+-        ProductResolution resolution = productService.resolve(request.productQuery());
++        // 先校验范围模式：全局与单品条件混用必须明确拒绝，不能悄悄按全局算
++        request.validateScope();
++        // 全部商品：由服务端解析商品全集（显式 sku 列表），不让空 sku 集合退化成 match_all
++        ProductResolution resolution = request.allProducts()
++                ? productService.resolveAll()
++                : productService.resolve(request.productQuery());
+         if (resolution.status() == ProductResolution.Status.AMBIGUOUS) {
+             throw new QueryResolutionException(409, "商品歧义，请从候选里指定 sku：" + resolution.reason(),
+                     resolution);
+--- a/backend/src/main/java/com/xiaomi/eagle/query/ProductService.java
++++ b/backend/src/main/java/com/xiaomi/eagle/query/ProductService.java
+@@ -94,6 +94,31 @@
+                 describe(kind, value, distinct.size()));
+     }
+ 
++    /**
++     * 全部商品范围：把当前维表里的商品全集解析成显式 sku 集合。
++     *
++     * <p>为什么必须显式列出而不能「不加 sku 过滤」：ES 的 baseQuery 在没有 sku 条件时
++     * 只按 datasetKey 过滤，等于把数据集里所有商品（含未授权/已删除的脏数据）都算进来。
++     * 空集合更危险——空 terms 会被优化成 match_all。所以这里要么给全集，要么显式拒绝。
++     *
++     * <p>{@code status} 仍然不参与过滤：下架商品的历史评论属于范围，藏起来只是自欺欺人。
++     */
++    public ProductResolution resolveAll() {
++        Snapshot snapshot = snapshot();
++        Set<String> skus = new LinkedHashSet<>();
++        for (ProductCatalogPort.Row row : snapshot.products()) {
++            if (row.sku() != null && !row.sku().isBlank()) {
++                skus.add(row.sku());
++            }
++        }
++        if (skus.isEmpty()) {
++            return ProductResolution.notFound(
++                    "当前数据集没有可查询的商品（全部商品模式不会退化成无限制查询）", List.of());
++        }
++        return ProductResolution.resolved(ProductResolution.MatchKind.NONE, views(snapshot, skus),
++                "全部商品 → " + skus.size() + " 个 sku");
++    }
++
+     /** 同级商品（同一 SPU/系列分组内的其他 sku），用于「同级多商品对比」。 */
+     public List<ProductResolution.SkuView> peers(String sku) {
+         Snapshot snapshot = snapshot();
+--- a/backend/src/main/java/com/xiaomi/eagle/query/TopicSupportService.java
++++ b/backend/src/main/java/com/xiaomi/eagle/query/TopicSupportService.java
+@@ -144,8 +144,12 @@
+                     beforeRate, delta, platformCompareStatus(platform, before)));
+         }
+ 
++        // 全部商品范围：第二块改「商品表现排行」，不再用范围内首个 sku 当同类基准
++        boolean globalScope = request.allProducts();
+         List<QueryViews.PeerView> peers = new ArrayList<>();
+-        if (context.scope().skus().size() > 1) {
++        if (globalScope) {
++            // 全局模式不填 peers：本块由 productRanking 承担，混着给会让前端两套表格抢同一块位置
++        } else if (context.scope().skus().size() > 1) {
+             // 系列/SPU 范围内：同级就是 scope 里的 sku，桶里没有的给 null（不造 0）
+             java.util.Map<String, MetricModels.SkuBucket> bySku = new java.util.LinkedHashMap<>();
+             current.skus().forEach(bucket -> bySku.put(bucket.sku(), bucket));
+@@ -174,7 +178,87 @@
+                 current.dataStatus().name(), current.reasons(), QueryViews.IndexView.of(context.searchView()),
+                 new QueryViews.VersionsView(context.metricContractVersion(), context.policyVersion()),
+                 core, trend, sentiment, quality, platforms, peers, risk, readiness,
+-                baseline, deltas, changes);
++                baseline, deltas, changes, request.scopeModeName(),
++                globalScope ? ranking(current, previous) : null);
++    }
++
++    // ------------------------------------------------------------------ 商品表现排行
++
++    /** 排行里「两期都够样本」的门槛：与平台对比同一档（< 10 条只标样本不足，不下结论）。 */
++    private static final long RANKING_MIN_SAMPLE = 10L;
++
++    /** 与 {@code MetricService} 里 bySku 的 terms size 保持一致：桶到这个数就说明可能被截断。 */
++    private static final int SKU_BUCKET_LIMIT = 50;
++
++    /**
++     * 商品表现排行：用同一份 sku 桶（当前/上期各一次聚合，不逐 sku 循环查）算负面增量。
++     *
++     * <p>排序规则要能解释：
++     * <ol>
++     *   <li>两期都够样本的商品才算「可比较」，按负面增量（本期−上期）降序；</li>
++     *   <li>其余（上期无桶 / 上期 0 条 / 任一期 < 10 条）排在后面，并按 compareStatus 写明原因；</li>
++     *   <li>一个可比较的都没有时，只能按本期负面量排序，并标 {@code CURRENT_ONLY}——
++     *       这时不能对外说「这个商品变差了」。</li>
++     * </ol>
++     */
++    private QueryViews.ProductRankingView ranking(MetricModels.MetricComputation current,
++                                                  MetricModels.MetricComputation previous) {
++        java.util.Map<String, MetricModels.SkuBucket> before = new java.util.LinkedHashMap<>();
++        previous.skus().forEach(bucket -> before.put(bucket.sku(), bucket));
++
++        List<QueryViews.RankingRowView> deltaRows = new ArrayList<>();
++        List<QueryViews.RankingRowView> otherRows = new ArrayList<>();
++        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
++        for (MetricModels.SkuBucket bucket : current.skus()) {
++            seen.add(bucket.sku());
++            MetricModels.SkuBucket prev = before.get(bucket.sku());
++            String status = rankingCompareStatus(bucket, prev);
++            Long prevTotal = prev == null ? null : prev.total();
++            Long prevNegative = prev == null ? null : prev.negative();
++            Long delta = "OK".equals(status) ? bucket.negative() - prevNegative : null;
++            QueryViews.RankingRowView row = new QueryViews.RankingRowView(bucket.sku(), bucket.total(),
++                    bucket.negative(), MetricService.ratio(bucket.negative(), bucket.total()),
++                    prevTotal, prevNegative, delta, status);
++            ("OK".equals(status) ? deltaRows : otherRows).add(row);
++        }
++        // 上期有、本期掉出桶的商品也要出现（可能正是「问题消失」的那个），本期按 0 显示但状态说明
++        for (MetricModels.SkuBucket prev : previous.skus()) {
++            if (seen.contains(prev.sku())) {
++                continue;
++            }
++            otherRows.add(new QueryViews.RankingRowView(prev.sku(), null, null, null, prev.total(),
++                    prev.negative(), null, "NO_CURRENT"));
++        }
++
++        deltaRows.sort((a, b) -> Long.compare(b.negativeDelta(), a.negativeDelta()));
++        otherRows.sort((a, b) -> Long.compare(b.negative() == null ? -1 : b.negative(),
++                a.negative() == null ? -1 : a.negative()));
++
++        List<QueryViews.RankingRowView> rows = new ArrayList<>(deltaRows);
++        rows.addAll(otherRows);
++        boolean truncated = current.skus().size() >= SKU_BUCKET_LIMIT;
++        String mode = deltaRows.isEmpty() ? "CURRENT_ONLY" : "DELTA";
++        String note = mode.equals("DELTA")
++                ? "按可比较的负面增量降序（两期各至少 " + RANKING_MIN_SAMPLE + " 条评论）；样本不足的商品排在后面并标注原因"
++                : "上期没有可比较的基数，只能按本期负面量排序，不能据此判断「变差」";
++        if (truncated) {
++            note = note + "；商品聚合达到 " + SKU_BUCKET_LIMIT + " 个桶上限，排行可能漏商品，请用单品范围核对";
++        }
++        return new QueryViews.ProductRankingView(mode, truncated, note, rows);
++    }
++
++    /** 排行比较状态：上期没有桶 ≠ 上期 0 条 ≠ 样本不足。 */
++    private String rankingCompareStatus(MetricModels.SkuBucket current, MetricModels.SkuBucket before) {
++        if (before == null) {
++            return "NO_BASELINE";
++        }
++        if (before.total() == 0L) {
++            return "ZERO";
++        }
++        if (current.total() < RANKING_MIN_SAMPLE || before.total() < RANKING_MIN_SAMPLE) {
++            return "LOW_SAMPLE";
++        }
++        return "OK";
+     }
+ 
+     // ------------------------------------------------------------------ 两期比较
+--- a/backend/src/main/java/com/xiaomi/eagle/query/QueryViews.java
++++ b/backend/src/main/java/com/xiaomi/eagle/query/QueryViews.java
+@@ -151,6 +151,31 @@
+     public record PeerView(String sku, Long total, Long negative, Double negativeRate, boolean historical) {
+     }
+ 
++    /**
++     * 商品表现排行的一行（全局范围专用）。
++     *
++     * <p>{@code negativeDelta} 只有在两期都有该 sku 的桶、且两期样本量都够时才给数；
++     * 否则为 null 并用 {@code compareStatus} 说明原因——「上期没有这个商品」不能当成「负面 0 条」。
++     * {@code total} 是本期样本量，排行必须能看见样本，否则 1 条的 sku 会被排到第一位。
++     */
++    public record RankingRowView(String sku, Long total, Long negative, Double negativeRate,
++                                 Long totalBefore, Long negativeBefore, Long negativeDelta,
++                                 String compareStatus) {
++    }
++
++    /**
++     * 商品表现排行（仅全部商品模式返回）。
++     *
++     * <p>{@code mode=DELTA}：按可比较的负面增量降序（真能说「这几个商品把负面拉上去了」）；
++     * {@code mode=CURRENT_ONLY}：没有任何可比较的上期，只能按本期负面量排序，必须显式告知。
++     * {@code truncated=true} 表示 ES 的 sku 桶到达聚合上限（terms size），排行可能漏商品。
++     */
++    public record ProductRankingView(String mode, boolean truncated, String note, List<RankingRowView> rows) {
++        public ProductRankingView {
++            rows = rows == null ? List.of() : List.copyOf(rows);
++        }
++    }
++
+     public record RiskView(long pendingCount, List<?> recentRecords, String source) {
+     }
+ 
+@@ -196,12 +221,20 @@
+         }
+     }
+ 
++    /**
++     * 八项专题总包：原有字段顺序不变，末尾追加范围模式与商品表现排行（旧调用方按位置读不受影响）。
++     *
++     * <p>{@code scopeMode} 取 {@code SINGLE_PRODUCT} / {@code ALL_PRODUCTS}：
++     * 前端据此决定第二块是「同类商品对比」还是「商品表现排行」，
++     * 也用来在风险摘要与下钻入口上标清实际适用范围。
++     */
+     public record TopicBundle(String requestId, String datasetKey, ScopeView scope, ResolutionView resolution,
+                               String dataStatus, List<String> dataStatusReasons, IndexView indexView,
+                               VersionsView versions, CoreView core, TrendView trend, SentimentView sentiment,
+                               QualityView quality, List<PlatformView> platforms, List<PeerView> peers,
+                               RiskView risk, ReadinessView readiness,
+-                              BaselineView baseline, List<DeltaView> deltas, List<ChangeView> changes) {
++                              BaselineView baseline, List<DeltaView> deltas, List<ChangeView> changes,
++                              String scopeMode, ProductRankingView productRanking) {
+         public TopicBundle {
+             deltas = deltas == null ? List.of() : List.copyOf(deltas);
+             changes = changes == null ? List.of() : List.copyOf(changes);
+--- a/backend/src/main/java/com/xiaomi/eagle/ai/v2/spring/L6ProductScopePort.java
++++ b/backend/src/main/java/com/xiaomi/eagle/ai/v2/spring/L6ProductScopePort.java
+@@ -109,7 +109,7 @@
+                 "SERIES".equals(kind) ? value : null,
+                 "ALIAS".equals(kind) ? value : null,
+                 platforms == null ? List.<String>of() : platforms, from, toExclusive, null, null, "DAY",
+-                List.<String>of(), List.<Long>of(), null, false, null, null, requestId);
++                List.<String>of(), List.<Long>of(), null, false, null, null, requestId, null);
+         return Optional.of(queries.open(request));
+     }
+ 
+--- /dev/null
+--- /dev/null
++++ b/backend/src/test/java/com/xiaomi/eagle/test/query/AllProductsScopeTest.java
+@@ -0,0 +1,245 @@
++package com.xiaomi.eagle.test.query;
++
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.node.ObjectNode;
++import com.xiaomi.eagle.metrics.MetricPolicy;
++import com.xiaomi.eagle.metrics.MetricService;
++import com.xiaomi.eagle.metrics.MetricsProperties;
++import com.xiaomi.eagle.official.readiness.OfficialReadinessService;
++import com.xiaomi.eagle.query.ProductService;
++import com.xiaomi.eagle.query.QueryProperties;
++import com.xiaomi.eagle.query.QueryRequest;
++import com.xiaomi.eagle.query.QueryResolutionException;
++import com.xiaomi.eagle.query.QueryService;
++import com.xiaomi.eagle.query.QueryViews;
++import com.xiaomi.eagle.query.TopicSupportService;
++import com.xiaomi.eagle.service.AlertService;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.DisplayName;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.ObjectProvider;
++import org.springframework.beans.factory.support.DefaultListableBeanFactory;
++
++import java.time.LocalDate;
++import java.util.List;
++
++import static com.xiaomi.eagle.test.query.QueryTestSupport.FakeCatalog;
++import static com.xiaomi.eagle.test.query.QueryTestSupport.FakeSearchPort;
++import static com.xiaomi.eagle.test.query.QueryTestSupport.emptyResponse;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNull;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++
++/**
++ * 全部商品范围：显式范围模式、授权商品全集、商品表现排行。
++ *
++ * <p>守四件事：
++ * <ul>
++ *   <li>{@code scopeMode=ALL_PRODUCTS} 是显式声明，不与 sku/series 混用，拼错的值报错而不是悄悄按单品算；</li>
++ *   <li>全局范围把维表里的商品全集展开成显式 sku 条件——空集合绝不能变成「不加过滤」（那就是越权全量）；</li>
++ *   <li>排行按「两期都够样本」的负面增量排序，缺基数的商品排在后面并写明原因；</li>
++ *   <li>全局模式不再输出「同类商品对比」，避免两个表格抢同一块位置。</li>
++ * </ul>
++ */
++class AllProductsScopeTest {
++
++    private static final String PREFIX = "eagle-mvp-reviews-official-v2-sandbox";
++    private static final LocalDate TODAY = LocalDate.of(2026, 11, 25);
++
++    private FakeSearchPort port;
++    private QueryService queryService;
++    private TopicSupportService topicService;
++
++    @BeforeEach
++    void setUp() {
++        QueryProperties properties = new QueryProperties();
++        properties.setIndexPrefix("eagle-mvp-reviews-official-v2");
++        properties.setSandbox(true);
++        port = new FakeSearchPort().withIndex(PREFIX + "-202611");
++
++        MetricsProperties metricsProperties = new MetricsProperties();
++        ProductService productService = new ProductService(new FakeCatalog(), properties);
++        queryService = new QueryService(productService, port, properties, metricsProperties);
++        MetricService metricService = new MetricService(queryService, metricsProperties);
++        MetricPolicy policy = new MetricPolicy(metricsProperties);
++
++        DefaultListableBeanFactory factory = new DefaultListableBeanFactory();
++        ObjectProvider<OfficialReadinessService> readiness = factory.getBeanProvider(OfficialReadinessService.class);
++        ObjectProvider<AlertService> alerts = factory.getBeanProvider(AlertService.class);
++        topicService = new TopicSupportService(queryService, productService, metricService, policy,
++                readiness, alerts);
++    }
++
++    @Test
++    @DisplayName("全部商品是显式模式：不填任何商品条件也能通过，且不生成商品定位")
++    void allProductsNeedsNoProductField() {
++        QueryRequest request = request(QueryRequest.ALL_PRODUCTS);
++        assertTrue(request.allProducts());
++        assertEquals(QueryRequest.ALL_PRODUCTS, request.scopeModeName());
++        assertNull(request.productQuery(), "全部商品模式不产出单品定位");
++    }
++
++    @Test
++    @DisplayName("全部商品与 sku/series 同时给：直接拒绝，不猜优先级")
++    void allProductsConflictsWithProductField() {
++        QueryRequest withSku = new QueryRequest("ds:美妆:official", "7001", null, null, null, List.of(),
++                LocalDate.of(2026, 11, 19), LocalDate.of(2026, 11, 25), null, null, "day",
++                List.of("T"), List.of(), null, false, null, null, "req-x", QueryRequest.ALL_PRODUCTS);
++        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, withSku::productQuery);
++        assertTrue(error.getMessage().contains("互斥"), error.getMessage());
++        // 真正的拦截点在解析之前：只校验 productQuery 时，全局分支根本不走它
++        IllegalArgumentException early = assertThrows(IllegalArgumentException.class, withSku::validateScope);
++        assertTrue(early.getMessage().contains("互斥"), early.getMessage());
++    }
++
++    @Test
++    @DisplayName("不认识的 scopeMode 报错：静默按单品处理会把「全部商品」算成一个商品的数")
++    void unknownScopeModeIsRejected() {
++        QueryRequest request = new QueryRequest("ds:美妆:official", null, null, null, null, List.of(),
++                LocalDate.of(2026, 11, 19), LocalDate.of(2026, 11, 25), null, null, "day",
++                List.of("T"), List.of(), null, false, null, null, "req-x", "ALL");
++        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, request::productQuery);
++        assertTrue(error.getMessage().contains("不支持的 scopeMode"), error.getMessage());
++    }
++
++    @Test
++    @DisplayName("全局范围解析成商品全集：下架商品的历史评论也纳入，ES 条件里带齐 sku")
++    void globalScopeExpandsToAllCatalogSkus() {
++        port.respond(body -> emptyResponse());
++
++        QueryService.Opened opened = queryService.openResolved(request(QueryRequest.ALL_PRODUCTS), TODAY);
++
++        assertEquals(List.of("7001", "7003", "9601"), opened.context().scope().skus(),
++                "下架商品不排除：历史评论属于范围");
++        assertEquals(com.xiaomi.eagle.query.ProductResolution.Status.RESOLVED, opened.resolution().status());
++
++        topicService.topics(request(QueryRequest.ALL_PRODUCTS), TODAY);
++        assertFalse(port.searchBodies().isEmpty(), "专题查询必须真的发出去");
++        for (JsonNode body : port.searchBodies()) {
++            String raw = body.toString();
++            assertTrue(raw.contains("7003"),
++                    "ES 查询必须显式带 sku 条件（空集合会退化成 match_all）：" + raw);
++        }
++    }
++
++    @Test
++    @DisplayName("没有可查询商品：显式 404，不退化成不带 sku 的 match_all")
++    void emptyCatalogIsRejected() {
++        QueryProperties properties = new QueryProperties();
++        properties.setIndexPrefix("eagle-mvp-reviews-official-v2");
++        properties.setSandbox(true);
++        ProductService empty = new ProductService(new QueryTestSupport.EmptyCatalog(), properties);
++        QueryService service = new QueryService(empty, port, properties, new MetricsProperties());
++
++        QueryResolutionException error = assertThrows(QueryResolutionException.class,
++                () -> service.openResolved(request(QueryRequest.ALL_PRODUCTS), TODAY));
++        assertEquals(404, error.getCode());
++        assertTrue(error.getMessage().contains("全部商品"), error.getMessage());
++    }
++
++    @Test
++    @DisplayName("全部商品：排行按负面增量降序，缺基数排后并标原因，同类对比不再输出")
++    void rankingSortsByNegativeDelta() {
++        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
++        port.respond(body -> calls.getAndIncrement() == 0
++                ? snapshot(new long[][]{{7001, 40, 10}, {7003, 30, 12}, {9601, 20, 2}},
++                           new long[]{7001, 40, 2})
++                : snapshot(new long[][]{{7001, 40, 4}, {7003, 30, 8}, {8888, 15, 5}},
++                           new long[]{7001, 40, 2}));
++
++        QueryViews.TopicBundle bundle = topicService.topics(request(QueryRequest.ALL_PRODUCTS), TODAY);
++
++        assertEquals(QueryRequest.ALL_PRODUCTS, bundle.scopeMode());
++        List<QueryViews.PeerView> peers = bundle.peers();
++        assertTrue(peers.isEmpty(), "全局模式不输出同类商品对比，避免与排行抢同一块");
++
++        QueryViews.ProductRankingView ranking = bundle.productRanking();
++        assertEquals("DELTA", ranking.mode());
++        assertFalse(ranking.truncated());
++        assertEquals(4, ranking.rows().size(), "本期桶 + 上期独有的商品都要出现");
++        assertEquals("7001", ranking.rows().get(0).sku(), "7001 负面 +6 最大，排第一");
++        assertEquals(6L, ranking.rows().get(0).negativeDelta());
++        assertEquals(40L, ranking.rows().get(0).total(), "样本量必须随行给出");
++        assertEquals("7003", ranking.rows().get(1).sku(), "7003 负面 +4 排第二");
++        assertEquals(4L, ranking.rows().get(1).negativeDelta());
++        assertEquals("NO_BASELINE", ranking.rows().get(2).compareStatus(),
++                "本期有、上期没有：不能当成「上期 0 条」");
++        assertNull(ranking.rows().get(2).negativeDelta());
++        assertEquals("8888", ranking.rows().get(3).sku(), "上期有、本期没有的商品也要出现");
++        assertEquals("NO_CURRENT", ranking.rows().get(3).compareStatus(),
++                "本期无桶不等于本期 0 条，必须写明原因");
++        assertNull(ranking.rows().get(3).negativeDelta());
++    }
++
++    @Test
++    @DisplayName("上期一条都没有：只能按本期负面量排序，并标 CURRENT_ONLY")
++    void rankingWithoutBaselineIsCurrentOnly() {
++        java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
++        port.respond(body -> calls.getAndIncrement() == 0
++                ? snapshot(new long[][]{{7001, 40, 10}, {7003, 30, 12}}, new long[]{7001, 40, 10})
++                : snapshot(new long[][]{}, new long[]{7001, 40, 10}));
++
++        QueryViews.TopicBundle bundle = topicService.topics(request(QueryRequest.ALL_PRODUCTS), TODAY);
++
++        QueryViews.ProductRankingView ranking = bundle.productRanking();
++        assertEquals("CURRENT_ONLY", ranking.mode());
++        assertEquals("7003", ranking.rows().get(0).sku(), "无基线时按本期负面量降序");
++        assertEquals("NO_BASELINE", ranking.rows().get(0).compareStatus());
++        assertTrue(ranking.note().contains("不能据此判断"), ranking.note());
++    }
++
++    // ------------------------------------------------------------------ 夹具
++
++    private QueryRequest request(String scopeMode) {
++        return new QueryRequest("ds:美妆:official", null, null, null, null, List.of(),
++                LocalDate.of(2026, 11, 19), LocalDate.of(2026, 11, 25), null, null, "day",
++                List.of("T", "C", "N", "N/T", "PSI"), List.of(), null, false, null, null, "req-all", scopeMode);
++    }
++
++    /** 本期/上期聚合：sku 桶按 rows = {sku,total,negative} 生成，overall 取合计。 */
++    private ObjectNode snapshot(long[][] rows, long[] byDay) {
++        ObjectNode response = emptyResponse();
++        long total = 0;
++        long negative = 0;
++        for (long[] row : rows) {
++            total += row[1];
++            negative += row[2];
++        }
++        ((ObjectNode) response.get("hits")).putObject("total").put("value", total);
++        ObjectNode aggs = (ObjectNode) response.get("aggregations");
++        long positive = Math.max(total - negative, 0);
++        aggs.putObject("confirmed").put("doc_count", positive + negative);
++        aggs.putObject("negative").put("doc_count", negative);
++        var sentiment = aggs.putObject("sentiment").putArray("buckets");
++        sentiment.addObject().put("key", 1).put("doc_count", positive);
++        sentiment.addObject().put("key", -1).put("doc_count", negative);
++        aggs.putObject("kNeg").put("doc_count", negative);
++        aggs.putObject("tagged").put("doc_count", total);
++        aggs.putObject("tagHit").put("doc_count", negative);
++        aggs.putObject("watermark").put("value", 1764000000000L);
++
++        ObjectNode day = aggs.putObject("byDay").putArray("buckets").addObject();
++        day.put("key_as_string", "2026-11-24");
++        day.put("doc_count", byDay[1]);
++        day.putObject("confirmed").put("doc_count", byDay[1]);
++        day.putObject("negative").put("doc_count", byDay[2]);
++
++        ObjectNode platform = aggs.putObject("platforms").putArray("buckets").addObject();
++        platform.put("key", "douyin");
++        platform.put("doc_count", total);
++        platform.putObject("negative").put("doc_count", negative);
++
++        aggs.putObject("tags").putObject("leaf").putObject("byId").putArray("buckets");
++
++        var bySku = aggs.putObject("bySku").putArray("buckets");
++        for (long[] row : rows) {
++            ObjectNode bucket = bySku.addObject();
++            bucket.put("key", String.valueOf(row[0]));
++            bucket.put("doc_count", row[1]);
++            bucket.putObject("negative").put("doc_count", row[2]);
++        }
++        return response;
++    }
++}
+--- a/backend/src/test/java/com/xiaomi/eagle/test/query/QueryTestSupport.java
++++ b/backend/src/test/java/com/xiaomi/eagle/test/query/QueryTestSupport.java
+@@ -179,6 +179,20 @@
+         }
+     }
+ 
++    /** 空商品维表：验证「全部商品」在没有可查询商品时显式拒绝，而不是退化成无过滤查询。 */
++    public static final class EmptyCatalog implements ProductCatalogPort {
++
++        @Override
++        public List<Row> products() {
++            return List.of();
++        }
++
++        @Override
++        public List<AliasRow> aliases() {
++            return List.of();
++        }
++    }
++
+     /** 空响应里的 hits 数组追加明细（证据测试用）。 */
+     public static ObjectNode withHits(ObjectNode response, JsonNode... docs) {
+         ObjectNode hits = (ObjectNode) response.get("hits");
+--- a/backend/src/test/java/com/xiaomi/eagle/test/query/MetricKernelTest.java
++++ b/backend/src/test/java/com/xiaomi/eagle/test/query/MetricKernelTest.java
+@@ -423,7 +423,7 @@
+     private QueryContext context() {
+         return queryService.open(new QueryRequest(null, "7001", null, null, null, List.of(),
+                 LocalDate.of(2026, 11, 18), LocalDate.of(2026, 11, 25), null, null, "day",
+-                List.of(), List.of(), null, null, null, null, null), TODAY);
++                List.of(), List.of(), null, null, null, null, null, null), TODAY);
+     }
+ 
+     private MetricService.MetricRequest coreRequest() {
+--- a/backend/src/test/java/com/xiaomi/eagle/test/query/QueryReadServiceTest.java
++++ b/backend/src/test/java/com/xiaomi/eagle/test/query/QueryReadServiceTest.java
+@@ -154,7 +154,7 @@
+     void peersReadSkuBucketsWhenSeriesQueried() {
+         QueryRequest series = new QueryRequest(null, null, null, "星耀系列", null, List.of(),
+                 LocalDate.of(2026, 11, 18), LocalDate.of(2026, 11, 25), null, null, "day",
+-                List.of(), List.of(), null, null, null, null, null);
++                List.of(), List.of(), null, null, null, null, null, null);
+ 
+         QueryViews.TopicBundle bundle = topicService.topics(series, TODAY);
+ 
+@@ -241,13 +241,13 @@
+     private QueryRequest requestFor(String datasetKey, String sku, List<String> platforms,
+                                     LocalDate from, LocalDate to) {
+         return new QueryRequest(datasetKey, sku, null, null, null, platforms, from, to, null, null, "day",
+-                List.of("T", "C", "N", "N/T", "PSI"), List.of(), null, false, null, null, "req-psi");
++                List.of("T", "C", "N", "N/T", "PSI"), List.of(), null, false, null, null, "req-psi", null);
+     }
+ 
+     private QueryRequest request(boolean compare) {
+         return new QueryRequest("ds:美妆:official", "7001", null, null, null, List.of(),
+                 LocalDate.of(2026, 11, 18), LocalDate.of(2026, 11, 25), null, null, "day",
+-                List.of("T", "C", "N", "K", "N/T", "N/C"), List.of(), null, compare, null, null, "req-test");
++                List.of("T", "C", "N", "K", "N/T", "N/C"), List.of(), null, compare, null, null, "req-test", null);
+     }
+ 
+     private ObjectNode aggregations() {
+--- a/backend/src/test/java/com/xiaomi/eagle/test/query/DashboardCompareTest.java
++++ b/backend/src/test/java/com/xiaomi/eagle/test/query/DashboardCompareTest.java
+@@ -163,7 +163,7 @@
+     private QueryRequest request() {
+         return new QueryRequest("ds:美妆:official", "7001", null, null, null, List.of(),
+                 LocalDate.of(2026, 11, 18), LocalDate.of(2026, 11, 25), null, null, "day",
+-                List.of("T", "C", "N", "N/T", "PSI"), List.of(), null, false, null, null, "req-dash");
++                List.of("T", "C", "N", "N/T", "PSI"), List.of(), null, false, null, null, "req-dash", null);
+     }
+ 
+     /** 一份可参数化的聚合：total/positive/negative/标签负面数。 */
+--- a/backend/src/test/java/com/xiaomi/eagle/test/query/EvidenceScopeTest.java
++++ b/backend/src/test/java/com/xiaomi/eagle/test/query/EvidenceScopeTest.java
+@@ -144,7 +144,7 @@
+     private QueryContext context() {
+         return queryService.open(new QueryRequest(null, "7001", null, null, null, List.of(),
+                 LocalDate.of(2026, 11, 18), LocalDate.of(2026, 11, 25), null, null, "day",
+-                List.of(), List.of(), null, null, null, null, null), TODAY);
++                List.of(), List.of(), null, null, null, null, null, null), TODAY);
+     }
+ 
+     private ObjectNode hits(JsonNode... docs) {
+--- a/backend/src/test/java/com/xiaomi/eagle/test/query/QueryKernelTest.java
++++ b/backend/src/test/java/com/xiaomi/eagle/test/query/QueryKernelTest.java
+@@ -97,7 +97,7 @@
+     @DisplayName("默认最近 7 个完整自然日且不含今天")
+     void defaultsToLastSevenFullDaysExcludingToday() {
+         QueryRequest request = new QueryRequest(null, "7001", null, null, null, List.of(),
+-                null, null, null, null, "day", List.of(), List.of(), null, null, null, null, null);
++                null, null, null, null, "day", List.of(), List.of(), null, null, null, null, null, null);
+         QueryTimeRange range = request.resolveRange(TODAY, properties);
+ 
+         assertEquals(LocalDateTime.of(2026, 11, 18, 0, 0), range.fromInclusive());
+@@ -179,7 +179,7 @@
+     void refusesToGuessAmbiguousAlias() {
+         QueryRequest ambiguous = new QueryRequest(null, null, null, null, "双星套装", List.of(),
+                 LocalDate.of(2026, 11, 18), LocalDate.of(2026, 11, 25), null, null, "day",
+-                List.of(), List.of(), null, null, null, null, null);
++                List.of(), List.of(), null, null, null, null, null, null);
+         port.withIndex(PREFIX + "-202611");
+ 
+         QueryResolutionException error = assertThrows(QueryResolutionException.class,
+@@ -218,7 +218,7 @@
+     private QueryRequest request(String sku, String from, String to) {
+         return new QueryRequest(null, sku, null, null, null, List.of(),
+                 LocalDate.parse(from), LocalDate.parse(to), null, null, "day",
+-                List.of(), List.of(), null, null, null, null, null);
++                List.of(), List.of(), null, null, null, null, null, null);
+     }
+ 
+     private JsonNode publishTimeRange(JsonNode query) {
