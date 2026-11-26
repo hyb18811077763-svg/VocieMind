@@ -1,0 +1,287 @@
+{
+  "dataset_http": 200,
+  "dataset": {
+    "industry": "美妆",
+    "simulated": true,
+    "datasetVersion": "beauty-demo-snapshot-v1/dd993710638d",
+    "commentCount": "5400",
+    "productCount": "6",
+    "categoryCount": "3",
+    "tagCount": "74",
+    "startDate": "2026-10-15",
+    "endDate": "2026-11-13",
+    "defaultStartDate": "2026-10-15",
+    "defaultEndDate": "2026-11-13",
+    "defaultScanDate": "2026-11-12"
+  },
+  "overview": {
+    "totalComments": "5400",
+    "goodCount": "4021",
+    "midCount": "540",
+    "badCount": "839",
+    "psi": 65.47,
+    "goodRate": 74.46,
+    "badRate": 15.54,
+    "appendCount": "0",
+    "industryAvgPsi": 65.47
+  },
+  "formula_check": {
+    "P": 4021,
+    "M": 540,
+    "N": 839,
+    "T": 5400,
+    "psi_expected": 65.47,
+    "psi_api": 65.47,
+    "psi_ok": true,
+    "good_expected": 74.46,
+    "good_api": 74.46,
+    "good_ok": true,
+    "bad_expected": 15.54,
+    "bad_api": 15.54,
+    "bad_ok": true,
+    "industryAvgPsi_field_still_present": true,
+    "industryAvgPsi": 65.47
+  },
+  "search_http": 200,
+  "search_keys": [
+    "total",
+    "goodCount",
+    "midCount",
+    "badCount",
+    "psi",
+    "records",
+    "highlights"
+  ],
+  "search_total": "5400",
+  "search_item_count_page": 1,
+  "search_sample": {
+    "platformCommentId": "sr:beauty-demo-synthetic-row-5399",
+    "content": "【模拟评论】演示口红B，涂抹后唇部感觉舒适，个人没有明显拔干感。 使用记录：30-29。",
+    "sentimentLabel": "好评",
+    "sentiment": 1,
+    "productTitle": "演示口红B",
+    "brandName": "演示美妆品牌（模拟）",
+    "categoryName": "口红",
+    "channelName": "内部模拟渠道",
+    "publishTime": "2026-11-13T19:59:00"
+  },
+  "keyword_baoshi_total": "200",
+  "keyword_sample": "【模拟评论】演示护肤精华B，保湿体验不错，使用后脸部没有明显干燥感。 使用记录：30-17。",
+  "sentiment_bad_total": "839",
+  "analysis_keys": [
+    "records",
+    "total",
+    "page",
+    "size",
+    "pages"
+  ],
+  "analysis_total": 5400,
+  "csv_full": {
+    "http": 200,
+    "lines": 5401,
+    "data_rows": 5400,
+    "header": "评论ID,商品/SKU,品牌,品类,渠道,情感,评分,追评,发表时间,评论内容"
+  },
+  "csv_baoshi": {
+    "http": 200,
+    "data_rows": 200
+  },
+  "csv_bad": {
+    "http": 200,
+    "data_rows": 839
+  },
+  "categories": [
+    "护肤精华",
+    "粉底液",
+    "口红"
+  ],
+  "products": [
+    {
+      "id": "1",
+      "title": "演示护肤精华A",
+      "sku": "演示护肤精华A",
+      "brandId": "1",
+      "categoryId": "1",
+      "channelId": "1",
+      "externalSkuId": "beauty-demo-0-a",
+      "status": "在售",
+      "createdAt": "2026-11-13T11:04:16.406386"
+    },
+    {
+      "id": "2",
+      "title": "演示护肤精华B",
+      "sku": "演示护肤精华B",
+      "brandId": "1",
+      "categoryId": "1",
+      "channelId": "1",
+      "externalSkuId": "beauty-demo-0-b",
+      "status": "在售",
+      "createdAt": "2026-11-13T11:04:16.407592"
+    },
+    {
+      "id": "3",
+      "title": "演示粉底液A",
+      "sku": "演示粉底液A",
+      "brandId": "1",
+      "categoryId": "2",
+      "channelId": "1",
+      "externalSkuId": "beauty-demo-1-a",
+      "status": "在售",
+      "createdAt": "2026-11-13T11:04:16.408265"
+    },
+    {
+      "id": "4",
+      "title": "演示粉底液B",
+      "sku": "演示粉底液B",
+      "brandId": "1",
+      "categoryId": "2",
+      "channelId": "1",
+      "externalSkuId": "beauty-demo-1-b",
+      "status": "在售",
+      "createdAt": "2026-11-13T11:04:16.408759"
+    },
+    {
+      "id": "5",
+      "title": "演示口红A",
+      "sku": "演示口红A",
+      "brandId": "1",
+      "categoryId": "3",
+      "channelId": "1",
+      "externalSkuId": "beauty-demo-2-a",
+      "status": "在售",
+      "createdAt": "2026-11-13T11:04:16.409312"
+    },
+    {
+      "id": "6",
+      "title": "演示口红B",
+      "sku": "演示口红B",
+      "brandId": "1",
+      "categoryId": "3",
+      "channelId": "1",
+      "externalSkuId": "beauty-demo-2-b",
+      "status": "在售",
+      "createdAt": "2026-11-13T11:04:16.409811"
+    }
+  ],
+  "channels": [
+    "内部模拟渠道"
+  ],
+  "brands": [
+    "演示美妆品牌（模拟）"
+  ],
+  "tag_count": 74,
+  "rescan_1112": {
+    "http": 200,
+    "data": {
+      "scanDate": "2026-11-12",
+      "created": 0,
+      "existing": 1,
+      "skipped": 0,
+      "message": "扫描完成：新增 0 条，已存在 1 条"
+    }
+  },
+  "scan_today": {
+    "http": 400,
+    "data": {
+      "code": 400,
+      "message": "只能扫描上海时区已结束的完整日，不能扫描当天或未来：2026-11-13",
+      "timestamp": 1794539722391
+    }
+  },
+  "scan_future": {
+    "http": 400,
+    "data": {
+      "code": 400,
+      "message": "只能扫描上海时区已结束的完整日，不能扫描当天或未来：2026-11-20",
+      "timestamp": 1794539722393
+    }
+  },
+  "alerts_type": "dict",
+  "alerts_keys": [
+    "records",
+    "total",
+    "page",
+    "size",
+    "pages"
+  ],
+  "alerts_total": 1,
+  "alerts_pending": null,
+  "alerts": [
+    {
+      "id": "1",
+      "ruleName": "护肤精华A差评率预警",
+      "targetName": "演示护肤精华A",
+      "metricValue": 60.0,
+      "threshold": 40.0,
+      "status": "RESOLVED",
+      "version": "2",
+      "windowStart": "2026-11-12",
+      "windowEnd": "2026-11-12",
+      "message": "商品 演示护肤精华A 在 2026-11-12 差评 18 / 共 30 条，差评率 60.0%，达到阈值 40.000%。"
+    }
+  ],
+  "case1": {
+    "http": 200,
+    "keys": [
+      "record",
+      "history",
+      "legacySnapshot"
+    ],
+    "status": "RESOLVED",
+    "version": 2,
+    "target": "演示护肤精华A",
+    "metricValue": 60.0,
+    "threshold": 40.0,
+    "history_len": 2,
+    "history": [
+      {
+        "id": "1",
+        "alertId": "1",
+        "previousStatus": "NEW",
+        "nextStatus": "PROCESSING",
+        "operator": "验收员",
+        "note": "已接手跟进，准备核对样本。",
+        "createdAt": "2026-11-13T11:05:50.23642"
+      },
+      {
+        "id": "2",
+        "alertId": "1",
+        "previousStatus": "PROCESSING",
+        "nextStatus": "RESOLVED",
+        "operator": "验收员",
+        "note": "已完成处理，差评情况已记录。",
+        "createdAt": "2026-11-13T11:05:50.248532"
+      }
+    ]
+  },
+  "collect_denied": {
+    "http": 400,
+    "data": {
+      "code": 400,
+      "message": "该功能在美妆演示模式未启用：执行采集任务",
+      "timestamp": 1794539722397
+    }
+  },
+  "schedule_denied": {
+    "http": 400,
+    "data": {
+      "code": 400,
+      "message": "该功能在美妆演示模式未启用：立即执行采集调度",
+      "timestamp": 1794539722398
+    }
+  },
+  "pending_count": "0",
+  "page_root": {
+    "http": 200,
+    "ctype": "text/html;charset=UTF-8",
+    "len": 709,
+    "title_ok": true,
+    "has_app": true,
+    "snippet": "<!DOCTYPE html>\n<html lang=\"zh-CN\">\n  <head>\n    <meta charset=\"UTF-8\" />\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\" />\n    <link rel=\"icon\" href=\"data:image/svg+xml,%3C"
+  },
+  "page_nohash": {
+    "http": 404,
+    "ctype": "error",
+    "snippet": "{'timestamp': '2026-11-13 11:15:22', 'status': 404, 'error': 'Not Found', 'path': '/dashboard'}"
+  }
+}

@@ -1,0 +1,517 @@
+— 舆情监控默认全部商品（前端默认项 + 排行/下钻；依赖 A 的 scopeMode 后端能力）
+--- a/frontend/src/views/Dashboard.vue
++++ b/frontend/src/views/Dashboard.vue
+@@ -14,6 +14,22 @@
+       @pick-candidate="pickCandidate"
+       @reset="resetFilters"
+     />
++
++    <!-- 摘要分两段：上面是图表已生效的范围（服务端回执），下面一行才是还没提交的选择 -->
++    <!-- 查询失败时也要留着这行：否则「当前筛选」直接消失，用户不知道图上的还是上一次的数 -->
++    <div v-if="topics || lastFailed" class="scope-bar">
++      <span class="scope-bar__label">图表范围</span>
++      <b v-if="topics">{{ effectiveScopeText }}</b>
++      <b v-else class="is-na">上次查询失败，图表范围未确认</b>
++      <template v-if="topics">
++        <el-tag v-if="isGlobal" size="small" effect="plain" type="info">全部商品</el-tag>
++        <el-tag v-else size="small" effect="plain" type="info">单品范围</el-tag>
++      </template>
++      <a v-if="scopePending" class="scope-bar__pending" @click="load">待查询：{{ pendingScopeText }} · 点此查询</a>
++      <el-button v-if="drilledFromAll" size="small" plain style="margin-left: 8px" @click="backToAll">
++        ← 返回全部商品
++      </el-button>
++    </div>
+ 
+     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" style="margin-bottom: 12px" />
+ 
+@@ -254,20 +270,20 @@
+             empty-text="当前范围没有平台数据"
+             @row-click="onPlatformClick"
+           >
+-            <el-table-column prop="platform" label="平台" min-width="100" show-overflow-tooltip />
+-            <el-table-column label="评论" width="66" align="right">
++            <el-table-column prop="platform" label="平台" min-width="84" show-overflow-tooltip />
++            <el-table-column label="评论" width="62" align="right">
+               <template #default="{ row }">{{ countText(row.total) }}</template>
+             </el-table-column>
+-            <el-table-column label="负面" width="66" align="right">
++            <el-table-column label="负面" width="62" align="right">
+               <template #default="{ row }">{{ countText(row.negative) }}</template>
+             </el-table-column>
+-            <el-table-column label="负面率" width="80" align="right">
++            <el-table-column label="负面率" width="76" align="right">
+               <template #default="{ row }">{{ ratioText(row.negativeRate) }}</template>
+             </el-table-column>
+-            <el-table-column label="上期" width="80" align="right">
++            <el-table-column label="上期" width="72" align="right">
+               <template #default="{ row }">{{ ratioText(row.previousNegativeRate) }}</template>
+             </el-table-column>
+-            <el-table-column label="变化" width="88" align="right">
++            <el-table-column label="变化" width="78" align="right">
+               <template #default="{ row }">
+                 <span v-if="row.negativeRateDelta === null || row.negativeRateDelta === undefined" class="is-na">—</span>
+                 <span v-else :class="row.negativeRateDelta > 0 ? 'is-bad' : row.negativeRateDelta < 0 ? 'is-good' : 'is-flat'">
+@@ -275,7 +291,7 @@
+                 </span>
+               </template>
+             </el-table-column>
+-            <el-table-column label="比较" width="92" align="center">
++            <el-table-column label="比较" width="80" align="center">
+               <template #default="{ row }">
+                 <el-tag size="small" effect="plain" :type="row.compareStatus === 'OK' ? 'success' : row.compareStatus === 'LOW_SAMPLE' ? 'warning' : 'info'">
+                   {{ compareText(row.compareStatus) }}
+@@ -285,7 +301,61 @@
+           </el-table>
+         </ChartPanel>
+ 
+-        <ChartPanel title="同类商品对比" title-tip="只展示 L6 已定义的同类口径（评论 / 负面 / 负面率）；PSI 差值与排名待后端提供同范围对照定义。" body-padding="8px 18px 0">
++        <!-- 全部商品：第二块换成商品表现排行（按可比负面增量）；单品/系列仍显示同类对比 -->
++        <ChartPanel
++          v-if="isGlobal"
++          title="商品表现排行"
++          title-tip="用同一份 sku 桶（本期/上期各一次聚合）算负面增量：两期各 ≥10 条才算可比，缺基数的商品排在后面并标原因；不能据此判断「变差」时按本期负面量排序并标明。"
++          body-padding="8px 18px 0"
++        >
++          <template #extra>
++            <el-tag size="small" effect="plain" :type="ranking?.mode === 'DELTA' ? 'success' : 'warning'">
++              {{ ranking?.mode === 'DELTA' ? '按负面增量' : '按本期负面量' }}
++            </el-tag>
++            <span v-if="rankingRows.length" class="muted">覆盖 {{ rankingRows.length }} 个商品</span>
++          </template>
++          <div v-if="ranking?.note" class="ranking-note">{{ ranking.note }}</div>
++          <el-table
++            :data="rankingRows"
++            class="drill-table"
++            size="small"
++            stripe
++            max-height="240"
++            empty-text="当前范围没有商品数据"
++            @row-click="(row) => drillSku(row.sku)"
++          >
++            <el-table-column prop="sku" label="SKU" min-width="86" />
++            <el-table-column label="评论" width="70" align="right">
++              <template #default="{ row }">{{ countText(row.total) }}</template>
++            </el-table-column>
++            <el-table-column label="负面" width="66" align="right">
++              <template #default="{ row }">{{ countText(row.negative) }}</template>
++            </el-table-column>
++            <el-table-column label="负面率" width="82" align="right">
++              <template #default="{ row }">{{ ratioText(row.negativeRate) }}</template>
++            </el-table-column>
++            <el-table-column label="负面增量" width="92" align="right">
++              <template #default="{ row }">
++                <span v-if="row.negativeDelta === null || row.negativeDelta === undefined" class="is-na">—</span>
++                <span v-else :class="row.negativeDelta > 0 ? 'is-bad' : row.negativeDelta < 0 ? 'is-good' : 'is-flat'">
++                  {{ row.negativeDelta > 0 ? '+' : '' }}{{ row.negativeDelta }}
++                </span>
++              </template>
++            </el-table-column>
++            <el-table-column label="比较" min-width="96">
++              <template #default="{ row }">
++                <el-tag size="small" effect="plain" :type="rankingTagType(row.compareStatus)">
++                  {{ rankingText(row.compareStatus) }}
++                </el-tag>
++              </template>
++            </el-table-column>
++          </el-table>
++          <div v-if="ranking?.truncated" class="ranking-note is-warn">
++            商品聚合到达桶上限，排行可能漏商品；请用单品范围核对。
++          </div>
++        </ChartPanel>
++
++        <ChartPanel v-else title="同类商品对比" title-tip="只展示 L6 已定义的同类口径（评论 / 负面 / 负面率）；PSI 差值与排名待后端提供同范围对照定义。" body-padding="8px 18px 0">
+           <template #extra>
+             <el-tag size="small" effect="plain" type="info">同系列</el-tag>
+           </template>
+@@ -362,6 +432,7 @@
+           <div class="risk-head">
+             <span class="risk-head__num">{{ countText(risk.pendingCount) }}</span>
+             <span class="risk-head__label">条待处理（NEW）</span>
++            <el-tag size="small" effect="plain" type="info">适用：{{ scopeLabel(filters) }}</el-tag>
+           </div>
+           <el-table :data="riskRecords" size="small" stripe max-height="200" empty-text="没有待处理预警">
+             <el-table-column prop="targetName" label="对象" min-width="120" show-overflow-tooltip />
+@@ -467,9 +538,11 @@
+   buildQueryRequest,
+   countText,
+   defaultFilters,
++  isAllProducts,
+   lastFullDays,
+   ratioText as rt,
+   readinessTagType,
++  scopeLabel,
+   verdictText
+ } from '@/utils/query.mjs'
+ 
+@@ -499,6 +572,43 @@
+ const quality = computed(() => topics.value?.quality || { topIssues: [] })
+ const platforms = computed(() => topics.value?.platforms || [])
+ const peers = computed(() => topics.value?.peers || [])
++// 全部商品范围的商品表现排行（后端只在全局模式返回；单品/系列为 null）
++const ranking = computed(() => topics.value?.productRanking || null)
++const isGlobal = computed(() => String(topics.value?.scopeMode || '').toUpperCase() === 'ALL_PRODUCTS'
++  || (!topics.value?.scopeMode && isAllProducts(filters)))
++const rankingRows = computed(() => ranking.value?.rows || [])
++// 从排行下钻到单品后保留一个「返回全部商品」入口：否则用户回不去全局，只能重选筛选
++const drilledFromAll = ref(false)
++
++/** 生效范围文案：以服务端回执为准（不是页面当前输入） */
++const effectiveScopeText = computed(() => {
++  const s = topics.value?.scope
++  if (!s) return '—'
++  const skus = Array.isArray(s.skus) ? s.skus : []
++  const product = isGlobal.value
++    ? `全部商品（${skus.length} 个）`
++    : skus.length === 1 ? `SKU ${skus[0]}` : skus.length ? skus.join(' / ') : '未解析'
++  const plats = (s.platforms || []).length ? s.platforms.join(' / ') : '全部平台'
++  return `${product} · ${dayOf(s.fromInclusive)} ~ ${dayOf(s.toExclusive, -1)} · ${plats}`
++})
++
++/** 页面当前选择（可能还没提交） */
++const pendingScopeText = computed(() => {
++  const plats = (filters.platforms || []).length ? filters.platforms.join(' / ') : '全部平台'
++  const to = filters.to ? shiftDay(filters.to, -1) : '—'
++  return `${scopeLabel(filters)} · ${filters.from || '—'} ~ ${to} · ${plats}`
++})
++// 只有「待查询」与「已生效」不同才提示，否则每页都挂两行一样的字
++// 与上次成功提交的范围不同才提示；一次都没成功过时按「全部待查询」处理
++const scopePending = computed(() => !topics.value || pendingScopeText.value !== submittedScope.value)
++const submittedScope = ref('')
++const lastFailed = ref(false)
++
++function dayOf(value, offset = 0) {
++  if (!value) return '—'
++  const day = String(value).slice(0, 10)
++  return offset ? shiftDay(day, offset) : day
++}
+ const risk = computed(() => topics.value?.risk || { pendingCount: null, recentRecords: [] })
+ const riskRecords = computed(() => (Array.isArray(risk.value.recentRecords) ? risk.value.recentRecords : []))
+ const readiness = computed(() => topics.value?.readiness || {})
+@@ -910,23 +1020,56 @@
+   load()
+ }
+ 
++/** 重置 = 回到「当前数据集 · 全部商品 · 全部平台 · 最近 7 个完整自然日」，不挑第一个 SKU */
+ function resetFilters() {
+   const fresh = defaultFilters({ datasetKey: filters.datasetKey })
+   Object.assign(filters, fresh)
+   resolution.value = null
+   resolveError.value = ''
+-  if (skuOptions.value.length) {
+-    filters.kind = 'SKU'
+-    filters.value = skuOptions.value[0].code || skuOptions.value[0].sku
+-  }
++  drilledFromAll.value = false
+   load()
++}
++
++/** 点排行里的商品：明确切到该 SKU，保留数据集/平台/日期 */
++function drillSku(sku) {
++  drilledFromAll.value = true
++  filters.kind = 'SKU'
++  filters.value = String(sku || '')
++  load()
++}
++
++/** 返回全部商品：日期与平台保留，商品范围恢复全局 */
++function backToAll() {
++  drilledFromAll.value = false
++  filters.kind = 'ALL'
++  filters.value = ''
++  load()
++}
++
++const RANKING_STATUS = {
++  OK: { text: '可比较', type: 'success' },
++  LOW_SAMPLE: { text: '样本不足', type: 'warning' },
++  NO_BASELINE: { text: '上期无基线', type: 'info' },
++  NO_CURRENT: { text: '本期无数据', type: 'info' },
++  ZERO: { text: '上期 0 条', type: 'info' }
++}
++
++function rankingText(status) {
++  return RANKING_STATUS[status]?.text || status || '—'
++}
++
++function rankingTagType(status) {
++  return RANKING_STATUS[status]?.type || 'info'
+ }
+ 
+ async function load() {
+   const value = String(filters.value || '').trim()
+-  if (!value) {
++  // 全部商品没有「值」可填：这里必须有分支，否则默认范围连第一次查询都发不出去
++  if (!isAllProducts(filters) && !value) {
+     topics.value = null
+-    error.value = ''
++    lastFailed.value = false
++    // 单品/系列/别名仍必须给值：这里直接说清楚，不要让页面停在静默的空白上
++    error.value = '请填写商品口径的值，或把商品口径切到「全部商品」'
+     return
+   }
+   const my = ++epoch
+@@ -942,6 +1085,9 @@
+     const data = await queryApi.topics(body, { signal: controller.signal })
+     if (my !== epoch) return
+     topics.value = data
++    lastFailed.value = false
++    // 记住提交时的选择：摘要据此判断「待查询」与「已生效」是否已经不同
++    submittedScope.value = pendingScopeText.value
+     resolution.value = data?.resolution || null
+     resolveError.value = ''
+     // 平台选项随实际数据补齐（下拉里才能选到真实平台）
+@@ -952,6 +1098,7 @@
+     if (e?.canceled) return
+     error.value = e.message || '专题查询失败（当前未把失败显示成 0）'
+     topics.value = null
++    lastFailed.value = true
+     // 失败时清掉上一次的解析结果：否则页面还挂着「已定位 SKU 命中 …」，看起来像查成功了
+     resolution.value = null
+   } finally {
+@@ -1093,6 +1240,13 @@
+   const q = route.query || {}
+   const read = (k) => (typeof q[k] === 'string' ? q[k] : '')
+   let touched = false
++  // 显式全局链接（例如排行页/报告里的「查看全盘」）：没有商品参数时按全部商品打开
++  if (!read('sku') && !read('spu') && !read('series') && !read('alias')
++      && String(read('scope') || '').toUpperCase() === 'ALL') {
++    filters.kind = 'ALL'
++    filters.value = ''
++    touched = true
++  }
+   for (const kind of ['sku', 'spu', 'series', 'alias']) {
+     const v = read(kind)
+     if (v) {
+@@ -1127,8 +1281,11 @@
+ }
+ 
+ /**
+- * 默认口径：优先用已确认系列（同级对比才有数据），
+- * 系列解析不到就退回第一个 SKU，而不是把页面留空。
++ * 默认口径：全部商品。
++ *
++ * 不再「先试星耀系列、解析不到就用第一个 SKU」——那是替用户缩小范围：
++ * 打开舆情监控看到的应该是当前数据集的全盘数字，不是某个系列的数字。
++ * 深链接带来的 sku/series/spu/alias 仍然优先（预警、报告、证据跳过来必须落地到指定商品）。
+  */
+ async function bootstrap() {
+   const opts = await dimensionApi.filters().catch(() => null)
+@@ -1137,21 +1294,9 @@
+     platformOptions.value = (opts.channels || []).map((c) => c.name).filter(Boolean)
+   }
+   const fromQuery = applyRouteQuery()
+-  if (!filters.value) {
+-    const seriesCandidates = ['星耀系列']
+-    for (const s of seriesCandidates) {
+-      const saved = { kind: filters.kind, value: filters.value }
+-      filters.kind = 'SERIES'
+-      filters.value = s
+-      const r = await resolveCurrent()
+-      if (r?.status === 'RESOLVED') break
+-      filters.kind = saved.kind
+-      filters.value = saved.value
+-    }
+-  }
+-  if (!filters.value && skuOptions.value.length) {
+-    filters.kind = 'SKU'
+-    filters.value = skuOptions.value[0].code || skuOptions.value[0].sku
++  // 深链接指定了商品才解析；默认范围不需要「解析」这一步，商品全集由后端解析
++  if (fromQuery && filters.value && !isAllProducts(filters)) {
++    await resolveCurrent()
+   }
+   if (!fromQuery) {
+     const { from, to } = lastFullDays(7)
+@@ -1207,6 +1352,34 @@
+ .is-na { color: #9aa3b2; }
+ 
+ /* 重点变化条：默认低调，命中时才用橙色描边吸引注意 */
++/* 范围摘要：已生效（服务端回执）与待查询（页面当前选择）必须能一眼分开 */
++.scope-bar {
++  display: flex;
++  align-items: center;
++  flex-wrap: wrap;
++  gap: 8px;
++  padding: 8px 14px;
++  margin-bottom: 12px;
++  background: #f7f9fc;
++  border: 1px solid var(--eagle-border);
++  border-radius: 8px;
++  font-size: 13px;
++  color: #1f2937;
++}
++.scope-bar__label { color: #6b7280; }
++.scope-bar__pending {
++  color: #d97706;
++  cursor: pointer;
++  text-decoration: underline dotted;
++}
++/* 排行说明：CURRENT_ONLY / 截断必须是正文，不能只藏在 tooltip 里 */
++.ranking-note {
++  padding: 6px 4px 2px;
++  font-size: 12px;
++  color: #6b7280;
++}
++.ranking-note.is-warn { color: #c2410c; }
++
+ .change-strip {
+   display: flex;
+   flex-direction: column;
+--- a/frontend/src/components/QueryFilterBar.vue
++++ b/frontend/src/components/QueryFilterBar.vue
+@@ -8,7 +8,15 @@
+     </div>
+     <div class="filter-bar__item">
+       <span class="filter-bar__label">值</span>
++      <!-- 全部商品由服务端解析成授权商品全集，没有「值」可填；留输入框会让人以为要写点什么 -->
++      <el-input
++        v-if="inner.kind === 'ALL'"
++        disabled
++        model-value="全部授权商品"
++        style="width: 190px"
++      />
+       <el-select
++        v-else
+         v-model="inner.value"
+         filterable
+         allow-create
+@@ -21,7 +29,7 @@
+       >
+         <el-option v-for="s in suggestions" :key="s.value" :label="s.label" :value="s.value" />
+       </el-select>
+-      <el-button :loading="resolving" size="small" @click="$emit('resolve')">解析</el-button>
++      <el-button v-if="inner.kind !== 'ALL'" :loading="resolving" size="small" @click="$emit('resolve')">解析</el-button>
+     </div>
+     <div class="filter-bar__item">
+       <span class="filter-bar__label">时间</span>
+@@ -60,7 +68,7 @@
+     </div>
+ 
+     <!-- 商品解析：歧义/未找到必须把真实候选摆出来让人选，不替用户猜 -->
+-    <div v-if="resolution || resolveError" class="query-filter__resolution">
++    <div v-if="inner.kind !== 'ALL' && (resolution || resolveError)" class="query-filter__resolution">
+       <el-tag :type="resolutionMeta.type" size="small" effect="plain">{{ resolutionMeta.label }}</el-tag>
+       <span class="query-filter__reason">{{ resolution?.reason || resolveError }}</span>
+       <template v-if="candidates.length">
+@@ -102,6 +110,7 @@
+ const emit = defineEmits(['change', 'resolve', 'pick-candidate'])
+ 
+ const kinds = [
++  { value: 'ALL', label: '全部商品' },
+   { value: 'SERIES', label: '系列' },
+   { value: 'SPU', label: 'SPU' },
+   { value: 'SKU', label: '商品 SKU' },
+@@ -168,6 +177,8 @@
+ const resolvedSkus = computed(() => (props.resolution?.products || []).map((p) => p.sku))
+ 
+ function onKindChange() {
++  // 切到「全部商品」时清掉单品的值：留着会让摘要显示「全部商品 · 9601」这种自相矛盾的组合
++  if (inner.kind === 'ALL') inner.value = ''
+   emitChange()
+ }
+ 
+--- a/frontend/src/utils/query.mjs
++++ b/frontend/src/utils/query.mjs
+@@ -32,10 +32,32 @@
+   return { from: fmtDate(from), to: fmtDate(to) }
+ }
+ 
+-/** 默认筛选：商品四选一 + 时间 + 平台 */
++/**
++ * 默认筛选：全部商品 + 最近 7 个完整自然日 + 全部平台。
++ *
++ * 默认值必须是「全部商品」而不是某个系列/首个 SKU：从菜单进来时用户还没有选择，
++ * 拿星耀系列或第一个 SKU 当默认等于替用户缩小范围，看到的数字与「全盘」不是一回事。
++ */
+ export function defaultFilters(extra = {}) {
+   const { from, to } = lastFullDays(7)
+-  return { kind: 'SERIES', value: '', from, to, platforms: [], ...extra }
++  return { kind: 'ALL', value: '', from, to, platforms: [], ...extra }
++}
++
++/** 当前筛选是否为「全部商品」范围。 */
++export function isAllProducts(filter = {}) {
++  return String(filter.kind || '').toUpperCase() === 'ALL'
++}
++
++/** 商品范围的短标签（单品/系列/全部），用于摘要与风险卡适用范围。 */
++export function scopeLabel(filter = {}) {
++  const kind = String(filter.kind || '').toUpperCase()
++  const value = String(filter.value || '').trim()
++  if (kind === 'ALL' || !value) return kind === 'ALL' ? '全部商品' : '未选商品'
++  if (kind === 'SKU') return `SKU ${value}`
++  if (kind === 'SPU') return `SPU ${value}`
++  if (kind === 'SERIES') return `系列「${value}」`
++  if (kind === 'ALIAS') return `别名「${value}」`
++  return value
+ }
+ 
+ /**
+@@ -54,7 +76,11 @@
+   }
+   const kind = String(filter.kind || 'AUTO').toUpperCase()
+   const value = String(filter.value || '').trim()
+-  if (value) {
++  // 全部商品：显式下发范围模式，而不是「什么都不给」——后端缺商品条件会直接 400，
++  // 更不会把空集合当成 match_all（那是越权全量）
++  if (kind === 'ALL') {
++    q.scopeMode = 'ALL_PRODUCTS'
++  } else if (value) {
+     if (kind === 'SKU') q.sku = value
+     else if (kind === 'SPU') q.spu = value
+     else if (kind === 'SERIES') q.series = value
+--- /dev/null
+--- /dev/null
++++ b/frontend/tests/all-products-scope.test.mjs
+@@ -0,0 +1,52 @@
++/**
++ * 舆情监控默认范围：全部商品。
++ *
++ * 守三条：
++ *  1. 不传商品字段时默认就是「全部商品」，不是某个系列或首个 SKU；
++ *  2. 「全部商品」必须带 scopeMode=ALL_PRODUCTS 发出去，不能靠「少传字段」表达（后端会 400）；
++ *  3. 单品/系列仍按四选一，不误带 scopeMode。
++ */
++import { test } from 'node:test'
++import assert from 'node:assert/strict'
++import { buildQueryRequest, defaultFilters, isAllProducts, scopeLabel } from '../src/utils/query.mjs'
++
++test('默认筛选是全部商品 + 近 7 个完整自然日 + 全部平台', () => {
++  const f = defaultFilters()
++  assert.equal(f.kind, 'ALL')
++  assert.equal(f.value, '')
++  assert.deepEqual(f.platforms, [])
++  assert.ok(f.from && f.to, '默认时间窗必须给出')
++  assert.equal(isAllProducts(f), true)
++})
++
++test('全部商品请求带 scopeMode，且不带任何单品字段', () => {
++  const q = buildQueryRequest({ ...defaultFilters(), from: '2026-11-19', to: '2026-11-26', datasetKey: 'ds:美妆:official' })
++  assert.equal(q.scopeMode, 'ALL_PRODUCTS')
++  assert.equal(q.sku, undefined)
++  assert.equal(q.spu, undefined)
++  assert.equal(q.series, undefined)
++  assert.equal(q.alias, undefined)
++  assert.equal(q.datasetKey, 'ds:美妆:official')
++  assert.equal(q.from, '2026-11-19')
++  assert.equal(q.to, '2026-11-26')
++})
++
++test('单品/系列请求不带 scopeMode（兼容既有入口）', () => {
++  const sku = buildQueryRequest({ kind: 'SKU', value: '9601', from: '2026-11-19', to: '2026-11-26' })
++  assert.equal(sku.sku, '9601')
++  assert.equal(sku.scopeMode, undefined)
++
++  const series = buildQueryRequest({ kind: 'SERIES', value: '星耀系列', from: '2026-11-19', to: '2026-11-26' })
++  assert.equal(series.series, '星耀系列')
++  assert.equal(series.scopeMode, undefined)
++  assert.equal(series.sku, undefined)
++})
++
++test('范围标签：全部商品 / SKU / 系列 各自说清', () => {
++  assert.equal(scopeLabel({ kind: 'ALL' }), '全部商品')
++  assert.equal(scopeLabel({ kind: 'SKU', value: '9601' }), 'SKU 9601')
++  assert.equal(scopeLabel({ kind: 'SERIES', value: '星耀系列' }), '系列「星耀系列」')
++  // 选了单品却没填值：不能显示成「全部商品」
++  assert.equal(scopeLabel({ kind: 'SKU', value: '' }), '未选商品')
++  assert.equal(isAllProducts({ kind: 'SKU', value: '9601' }), false)
++})

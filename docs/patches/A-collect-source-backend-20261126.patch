@@ -1,0 +1,1660 @@
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/caifeng/CollectBatchService.java b/backend/src/main/java/com/xiaomi/eagle/collect/caifeng/CollectBatchService.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/caifeng/CollectBatchService.java	2026-11-26 10:34:26
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/caifeng/CollectBatchService.java	2026-11-26 17:11:20
+@@ -152,8 +152,10 @@
+                 task.setTaskNo("T" + batch.getId() + "-" + (byKey.size() + 1));
+                 task.setClientKey(p.clientKey());
+                 task.setTaskType(p.taskType());
+-                // source 存配置里的来源名（如 demo），员工要拿它重新解析目标；归档的 source 用来源类型（HTTP）
++                // source 存来源标识（如 demo / test-station），员工要拿它重新解析目标；归档的 source 用来源类型（HTTP）。
++                // source_version 一起落库：配置改了以后，已排队任务仍能说清「当时用的是第几版地址」。
+                 task.setSource(p.sourceKey());
++                task.setSourceVersion(p.sourceVersion());
+                 task.setTarget(p.target());
+                 task.setProductId(p.productId());
+                 task.setProductTitle(p.productTitle());
+@@ -197,15 +199,15 @@
+             String type, String triggerKey, String remark, List<PlannedTaskSpec> specs) {
+         List<PreparedTask> prepared = new ArrayList<>();
+         for (PlannedTaskSpec s : specs) {
+-            prepared.add(new PreparedTask(s.clientKey(), s.taskType(), s.sourceKey(), null, s.target(),
+-                    s.maxItems(), s.productId(), s.productTitle(), null, s.scopeKey(), s.bizDate()));
++            prepared.add(new PreparedTask(s.clientKey(), s.taskType(), s.sourceKey(), null, s.sourceVersion(),
++                    s.target(), s.maxItems(), s.productId(), s.productTitle(), null, s.scopeKey(), s.bizDate()));
+         }
+         return persistPreparedInTransaction(prepared, type, triggerKey, remark);
+     }
+ 
+     /** 规划器提交的任务草案（带范围与业务日）。 */
+-    public record PlannedTaskSpec(String clientKey, String taskType, String sourceKey, String target,
+-                                  int maxItems, Long productId, String productTitle,
++    public record PlannedTaskSpec(String clientKey, String taskType, String sourceKey, int sourceVersion,
++                                  String target, int maxItems, Long productId, String productTitle,
+                                   String scopeKey, java.time.LocalDate bizDate) {
+     }
+ 
+@@ -302,7 +304,7 @@
+             if (t.productId() != null && !products.existsById(t.productId())) {
+                 throw new BusinessException("任务 " + key + " 关联的商品不存在: " + t.productId());
+             }
+-            prepared.add(new PreparedTask(key, taskType, t.source().trim(), target.sourceType(), target.url(), maxItems,
++            prepared.add(new PreparedTask(key, taskType, t.source().trim(), target.sourceType(), 0, target.url(), maxItems,
+                     t.productId(), t.productTitle(),
+                     t.dependsOn() == null || t.dependsOn().isBlank() ? null : t.dependsOn().trim(),
+                     null, null));
+@@ -347,7 +349,8 @@
+     }
+ 
+     /** 校验通过后的任务草案。 */
+-    private record PreparedTask(String clientKey, String taskType, String sourceKey, String sourceType, String target,
++    private record PreparedTask(String clientKey, String taskType, String sourceKey, String sourceType,
++                                int sourceVersion, String target,
+                                 int maxItems, Long productId, String productTitle, String dependsOn,
+                                 String scopeKey, java.time.LocalDate bizDate) {
+     }
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/caifeng/CollectRangePlanner.java b/backend/src/main/java/com/xiaomi/eagle/collect/caifeng/CollectRangePlanner.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/caifeng/CollectRangePlanner.java	2026-11-25 12:53:58
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/caifeng/CollectRangePlanner.java	2026-11-26 17:11:12
+@@ -1,6 +1,7 @@
+ package com.xiaomi.eagle.collect.caifeng;
+ 
+ import com.xiaomi.eagle.collect.config.CollectV3Properties;
++import com.xiaomi.eagle.collect.source.CollectSourceResolver;
+ import com.xiaomi.eagle.common.BusinessException;
+ import com.xiaomi.eagle.entity.Product;
+ import com.xiaomi.eagle.repository.ProductRepository;
+@@ -34,6 +35,7 @@
+     private static final List<String> TASK_TYPES = List.of("PRODUCT", "COMMENT");
+ 
+     private final CollectV3Properties properties;
++    private final CollectSourceResolver sourceResolver;
+     private final ProductRepository products;
+     private final CollectCoverageRepository coverages;
+     private final CollectWatermarkRepository watermarks;
+@@ -101,7 +103,8 @@
+                 }
+                 String clientKey = "p" + range.productId() + "-" + range.taskType().toLowerCase() + "-" + day;
+                 specs.add(new CollectBatchService.PlannedTaskSpec(clientKey, range.taskType(),
+-                        range.sourceKey(), properties.buildTarget(range.sourceKey(), range.sku(), day),
++                        range.source().code(), range.source().version(),
++                        sourceResolver.buildTarget(range.source(), range.sku(), day),
+                         range.maxItems(), range.productId(),
+                         range.productTitle(), range.scopeKey(), day));
+                 specKeyByClientKey.put(clientKey, range.scopeKey());
+@@ -224,10 +227,16 @@
+         if (r.startDate().isBefore(LocalDate.of(2000, 1, 1)) || r.endDate().isAfter(LocalDate.now().plusDays(1))) {
+             throw new BusinessException("日期区间超出允许范围");
+         }
+-        String sourceKey = r.source() == null || r.source().isBlank()
+-                ? properties.getDefaultSourceName() : r.source().trim();
+-        if (properties.getSources().get(sourceKey) == null) {
+-            throw new BusinessException("未配置的数据来源: " + sourceKey);
++        // 来源解析只有一份：数据库来源优先，其次配置映射；解析不到就报出具体原因，
++        // 绝不退回默认来源——那会让「平台选错了」看起来像采集成功。
++        String platform = r.platform().trim().toUpperCase();
++        CollectSourceResolver.ResolvedSource source = r.source() == null || r.source().isBlank()
++                ? sourceResolver.resolveForPlatform(platform)
++                : sourceResolver.byCode(r.source().trim());
++        if (source == null) {
++            throw new BusinessException(r.source() == null || r.source().isBlank()
++                    ? sourceResolver.issueForPlatform(platform)
++                    : "未配置的数据来源: " + r.source());
+         }
+         int maxItems = r.maxItems() == null ? 50 : r.maxItems();
+         if (maxItems < 1 || maxItems > properties.getMaxItemsLimit()) {
+@@ -235,14 +244,15 @@
+         }
+         String sku = product.getExternalSkuId() != null && !product.getExternalSkuId().isBlank()
+                 ? product.getExternalSkuId() : product.getSku();
+-        return new ResolvedRange(r.platform().trim().toUpperCase(), product.getId(), product.getTitle(), sku,
+-                taskType, r.startDate(), r.endDate(), sourceKey, maxItems,
++        return new ResolvedRange(platform, product.getId(), product.getTitle(), sku,
++                taskType, r.startDate(), r.endDate(), source, maxItems,
+                 scopeKey(r.platform(), product.getId(), taskType));
+     }
+ 
+-    /** 解析后的范围；目标地址按天由 {@link CollectV3Properties#buildTarget} 生成。 */
++    /** 解析后的范围；目标地址按天由 {@link CollectSourceResolver#buildTarget} 生成。 */
+     private record ResolvedRange(String platform, Long productId, String productTitle, String sku,
+-                                 String taskType, LocalDate start, LocalDate end, String sourceKey,
++                                 String taskType, LocalDate start, LocalDate end,
++                                 CollectSourceResolver.ResolvedSource source,
+                                  int maxItems, String scopeKey) {
+     }
+ 
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/caifeng/CollectTask.java b/backend/src/main/java/com/xiaomi/eagle/collect/caifeng/CollectTask.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/caifeng/CollectTask.java	2026-11-25 12:46:38
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/caifeng/CollectTask.java	2026-11-26 17:11:23
+@@ -51,9 +51,13 @@
+     @Column(name = "task_type", nullable = false, length = 32)
+     private String taskType;
+ 
+-    /** 来源标识（HTTP / MOCK …），只用于追溯，不是目标地址。 */
+-    @Column(nullable = false, length = 32)
++    /** 来源标识（如 demo / test-station），只用于追溯，不是目标地址；长度放宽到 64 以容纳页面配置的来源。 */
++    @Column(nullable = false, length = 64)
+     private String source;
++
++    /** 提交时的来源配置版本；0 表示未记录（旧任务或直接提交）。 */
++    @Column(name = "source_version")
++    private Integer sourceVersion;
+ 
+     /** 外部目标（完整 URL）；归档里原样保留。 */
+     @Column(nullable = false, length = 1024)
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/config/CollectV3Properties.java b/backend/src/main/java/com/xiaomi/eagle/collect/config/CollectV3Properties.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/config/CollectV3Properties.java	2026-11-26 10:40:37
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/config/CollectV3Properties.java	2026-11-26 17:09:06
+@@ -41,6 +41,15 @@
+     /** 允许访问的目标主机白名单；受控目标解析的第一步。 */
+     private List<String> allowedHosts = new ArrayList<>(List.of("127.0.0.1", "localhost"));
+ 
++    /**
++     * 允许访问的目标端口。只白名单主机还不够：127.0.0.1 上的 22 / 3306 / 6379 同样能被打到，
++     * 来源模板一旦写错就是拿采集器当内网探测工具。
++     *
++     * <p>默认放开 80/443（正常站点）、8080（内置样本源）、18082（中文评论测试站）。
++     * 生产按实际端口收紧，不用改代码。
++     */
++    private List<Integer> allowedPorts = new ArrayList<>(List.of(80, 443, 8080, 18082));
++
+     /** 内置可控 HTTP 样本源；只在验证环境打开。 */
+     private boolean demoSourceEnabled = false;
+ 
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/contract/CollectTargetResolver.java b/backend/src/main/java/com/xiaomi/eagle/collect/contract/CollectTargetResolver.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/contract/CollectTargetResolver.java	2026-11-24 18:16:44
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/contract/CollectTargetResolver.java	2026-11-26 17:20:05
+@@ -1,25 +1,28 @@
+ package com.xiaomi.eagle.collect.contract;
+ 
+-import com.xiaomi.eagle.collect.config.CollectV3Properties;
++import com.xiaomi.eagle.collect.source.CollectSourceResolver;
++import com.xiaomi.eagle.collect.source.CollectTargetGuard;
+ import lombok.RequiredArgsConstructor;
+ import org.springframework.stereotype.Component;
+ 
+ import java.net.URI;
+-import java.net.URLDecoder;
+-import java.nio.charset.StandardCharsets;
+-import java.util.Locale;
+ 
+ /**
+  * 受控目标解析：把「来源名 + 目标 URL」收敛成员工可以访问的地址。
+  *
+- * <p>两道闸门：来源名必须在配置里登记过，目标必须以该来源的 baseUrl 开头且主机在白名单内。
++ * <p>两道闸门：来源必须在受控登记里（数据库来源或配置来源，解析顺序与页面、规划器同一份），
++ * 目标必须通过 {@link CollectTargetGuard} 的协议/主机/端口校验，并且以该来源的允许前缀开头。
+  * 员工侧执行前会再解析一次，避免消息被改写后绕过校验直接打内网。
++ *
++ * <p>为什么这里要改成查数据库：来源改成页面维护后，员工侧还只认配置文件，
++ * 就会出现「手动提交成功、执行时报来源未登记」——批次已建、任务必败，比根本提交不了更难查。
+  */
+ @Component
+ @RequiredArgsConstructor
+ public class CollectTargetResolver {
+ 
+-    private final CollectV3Properties properties;
++    private final CollectSourceResolver sourceResolver;
++    private final CollectTargetGuard guard;
+ 
+     /** 解析结果：来源标识、来源类型、规范化后的 URL。 */
+     public record ResolvedTarget(String sourceName, String sourceType, String url) {
+@@ -29,37 +32,18 @@
+         if (sourceName == null || sourceName.isBlank()) {
+             throw new IllegalArgumentException("来源不能为空");
+         }
+-        CollectV3Properties.SourceDefinition def = properties.getSources().get(sourceName);
+-        if (def == null || def.getBaseUrl() == null || def.getBaseUrl().isBlank()) {
+-            throw new IllegalArgumentException("来源未在受控配置中登记: " + sourceName);
++        CollectSourceResolver.ResolvedSource source = sourceResolver.byCode(sourceName);
++        if (source == null) {
++            throw new IllegalArgumentException("来源未在受控配置或采集来源表中登记: " + sourceName);
+         }
+         if (targetUrl == null || targetUrl.isBlank()) {
+             throw new IllegalArgumentException("目标地址不能为空");
+         }
+-        String url = URLDecoder.decode(targetUrl.trim(), StandardCharsets.UTF_8);
+-        URI uri;
+-        try {
+-            uri = URI.create(url);
+-        } catch (Exception e) {
+-            throw new IllegalArgumentException("目标地址不合法: " + targetUrl);
+-        }
+-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+-        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+-            throw new IllegalArgumentException("目标只允许 http/https: " + url);
+-        }
+-        if (uri.getHost() == null || uri.getUserInfo() != null) {
+-            throw new IllegalArgumentException("目标地址缺少主机或包含用户信息: " + url);
+-        }
+-        String host = uri.getHost().toLowerCase(Locale.ROOT);
+-        boolean allowed = properties.getAllowedHosts().stream()
+-                .filter(h -> h != null && !h.isBlank())
+-                .anyMatch(h -> h.trim().toLowerCase(Locale.ROOT).equals(host));
+-        if (!allowed) {
+-            throw new IllegalArgumentException("目标主机不在白名单: " + host);
+-        }
+-        if (!url.startsWith(def.getBaseUrl())) {
++        URI uri = guard.validate(targetUrl);
++        if (source.baseUrl() != null && !source.baseUrl().isBlank()
++                && !uri.toString().startsWith(source.baseUrl())) {
+             throw new IllegalArgumentException("目标超出受控来源 " + sourceName + " 的允许范围");
+         }
+-        return new ResolvedTarget(sourceName, def.getSource(), url);
++        return new ResolvedTarget(sourceName, source.type(), uri.toString());
+     }
+ }
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/micrawler/WebMagicSourceCollector.java b/backend/src/main/java/com/xiaomi/eagle/collect/micrawler/WebMagicSourceCollector.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/micrawler/WebMagicSourceCollector.java	2026-11-24 18:25:36
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/micrawler/WebMagicSourceCollector.java	2026-11-26 17:09:55
+@@ -36,7 +36,8 @@
+ @ConditionalOnProperty(prefix = "eagle.collect.v3", name = "enabled", havingValue = "true")
+ public class WebMagicSourceCollector implements SourceCollector {
+ 
+-    private static final String REVIEWS_PATH = "$.data.reviews[*]";
++    /** 评论列表的 JSONPath；试抓（CollectSourceService）也引用它，改契约时只改这里。 */
++    public static final String REVIEWS_PATH = "$.data.reviews[*]";
+ 
+     private final CollectV3Properties properties;
+     private final ObjectMapper mapper = new ObjectMapper()
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSource.java b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSource.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSource.java	1970-01-01 08:00:00
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSource.java	2026-11-26 17:08:56
+@@ -0,0 +1,89 @@
++package com.xiaomi.eagle.collect.source;
++
++import jakarta.persistence.Column;
++import jakarta.persistence.Entity;
++import jakarta.persistence.GeneratedValue;
++import jakarta.persistence.GenerationType;
++import jakarta.persistence.Id;
++import jakarta.persistence.Index;
++import jakarta.persistence.Table;
++import jakarta.persistence.UniqueConstraint;
++import lombok.Getter;
++import lombok.Setter;
++
++import java.time.LocalDateTime;
++
++/**
++ * 受控评论采集来源（数据库维护的那一半）。
++ *
++ * <p>为什么要有这张表：来源原先只能写在 {@code eagle.collect.v3.sources} 里，改一个地址要重启，
++ * 试抓更做不到。维护人员需要在页面上配置「这个名字的来源指向哪个地址、属于哪个平台、能不能用」，
++ * 并且让手动采集、定时计划、试抓读同一份定义——三处各读一份配置，迟早出现「页面显示 A、实际抓 B」。
++ *
++ * <p>与配置来源的关系：配置里登记的来源仍然有效，但在列表里标成只读（{@code builtin=true}），
++ * 不允许在页面上改。数据库来源的平台绑定唯一（见 {@code uk_collect_source_platform}）：
++ * 同一平台只能有一个启用的来源，否则「这个平台到底抓哪里」就没有答案。
++ */
++@Getter
++@Setter
++@Entity
++@Table(name = "collect_source",
++        uniqueConstraints = {
++                @UniqueConstraint(name = "uk_collect_source_code", columnNames = {"code"}),
++                @UniqueConstraint(name = "uk_collect_source_platform", columnNames = {"platform"})
++        },
++        indexes = @Index(name = "idx_collect_source_enabled", columnList = "enabled"))
++public class CollectSource {
++
++    /** 普通 HTTP 评论接口：按目标模板请求，返回 JSON。 */
++    public static final String TYPE_HTTP = "HTTP";
++    /** 内置样本源（MOCK）；只允许配置来源使用，页面新增不允许选它。 */
++    public static final String TYPE_MOCK = "MOCK";
++
++    @Id
++    @GeneratedValue(strategy = GenerationType.IDENTITY)
++    private Long id;
++
++    /** 稳定来源标识：写进任务与归档的 source 列，创建后不允许改。 */
++    @Column(nullable = false, length = 40)
++    private String code;
++
++    /** 显示名，给人看。 */
++    @Column(nullable = false, length = 80)
++    private String name;
++
++    /** 绑定平台；大小写不敏感比较，入库统一大写。 */
++    @Column(nullable = false, length = 32)
++    private String platform;
++
++    @Column(name = "source_type", nullable = false, length = 16)
++    private String sourceType = TYPE_HTTP;
++
++    /** 允许的目标前缀；目标必须落在它下面。 */
++    @Column(name = "base_url", length = 512)
++    private String baseUrl;
++
++    /** 目标模板，支持 {sku} 与可选 {date}；分页参数由采集器追加。 */
++    @Column(name = "target_template", length = 1024)
++    private String targetTemplate;
++
++    @Column(nullable = false)
++    private Boolean enabled = Boolean.TRUE;
++
++    /** 配置版本：每次保存 +1，批次/任务按此追溯「排队时用的是哪一版地址」。 */
++    @Column(name = "config_version", nullable = false)
++    private Integer configVersion = 1;
++
++    @Column(name = "updated_by", length = 64)
++    private String updatedBy;
++
++    @Column(name = "created_at", nullable = false)
++    private LocalDateTime createdAt = LocalDateTime.now();
++
++    @Column(name = "updated_at", nullable = false)
++    private LocalDateTime updatedAt = LocalDateTime.now();
++
++    /** 备注：为什么这么配、谁批的，排障时比时间戳有用。 */
++    @Column(columnDefinition = "TEXT")
++    private String note;
++}
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceController.java b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceController.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceController.java	1970-01-01 08:00:00
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceController.java	2026-11-26 17:10:03
+@@ -0,0 +1,122 @@
++package com.xiaomi.eagle.collect.source;
++
++import com.xiaomi.eagle.common.ApiResponse;
++import com.xiaomi.eagle.security.AdminGuard;
++import io.swagger.v3.oas.annotations.Operation;
++import io.swagger.v3.oas.annotations.tags.Tag;
++import lombok.RequiredArgsConstructor;
++import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
++import org.springframework.web.bind.annotation.GetMapping;
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.PostMapping;
++import org.springframework.web.bind.annotation.PutMapping;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RequestHeader;
++import org.springframework.web.bind.annotation.RequestMapping;
++import org.springframework.web.bind.annotation.RequestParam;
++import org.springframework.web.bind.annotation.RestController;
++
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * 采集来源维护入口。
++ *
++ * <p>写操作沿用现有管理端口令闸门（{@code AdminGuard}）：来源决定「抓谁的地址」，
++ * 不该由没有维护权限的调用方改。读接口同样要求口令——来源列表含内网地址，不适合公开。
++ *
++ * <p>试抓不建批次、不写 Hive、不发 NLP：它只是「按同一套下载与解析看一眼第一页」。
++ */
++@Tag(name = "05-采集任务", description = "采集来源维护与试抓（受控目标）")
++@RestController
++@RequestMapping("/api/collect/sources")
++@RequiredArgsConstructor
++@ConditionalOnProperty(prefix = "eagle.collect.v3", name = "enabled", havingValue = "true")
++public class CollectSourceController {
++
++    private final CollectSourceService sourceService;
++    private final CollectSourceResolver resolver;
++    private final AdminGuard adminGuard;
++
++    @Operation(summary = "采集来源列表（数据库来源 + 只读的配置来源）")
++    @GetMapping
++    public ApiResponse<List<CollectSourceDtos.SourceView>> list(
++            @RequestHeader(value = "X-Admin-Token", required = false) String token,
++            @RequestHeader(value = "X-Operator", required = false) String operator) {
++        adminGuard.require(token, operator, "查看采集来源");
++        return ApiResponse.ok(sourceService.list());
++    }
++
++    @Operation(summary = "采集来源详情")
++    @GetMapping("/{id}")
++    public ApiResponse<CollectSourceDtos.SourceView> detail(
++            @PathVariable Long id,
++            @RequestHeader(value = "X-Admin-Token", required = false) String token,
++            @RequestHeader(value = "X-Operator", required = false) String operator) {
++        adminGuard.require(token, operator, "查看采集来源");
++        return ApiResponse.ok(sourceService.get(id));
++    }
++
++    @Operation(summary = "新增采集来源")
++    @PostMapping
++    public ApiResponse<CollectSourceDtos.SourceView> create(
++            @RequestBody CollectSourceDtos.SaveRequest request,
++            @RequestHeader(value = "X-Admin-Token", required = false) String token,
++            @RequestHeader(value = "X-Operator", required = false) String operator) {
++        adminGuard.require(token, operator, "新增采集来源");
++        return ApiResponse.ok(sourceService.save(null, request, operator));
++    }
++
++    @Operation(summary = "修改采集来源（来源标识不可改）")
++    @PutMapping("/{id}")
++    public ApiResponse<CollectSourceDtos.SourceView> update(
++            @PathVariable Long id,
++            @RequestBody CollectSourceDtos.SaveRequest request,
++            @RequestHeader(value = "X-Admin-Token", required = false) String token,
++            @RequestHeader(value = "X-Operator", required = false) String operator) {
++        adminGuard.require(token, operator, "修改采集来源");
++        return ApiResponse.ok(sourceService.save(id, request, operator));
++    }
++
++    @Operation(summary = "启用 / 停用采集来源")
++    @PostMapping("/{id}/toggle")
++    public ApiResponse<CollectSourceDtos.SourceView> toggle(
++            @PathVariable Long id,
++            @RequestParam(value = "enabled", required = false) Boolean enabled,
++            @RequestHeader(value = "X-Admin-Token", required = false) String token,
++            @RequestHeader(value = "X-Operator", required = false) String operator) {
++        adminGuard.require(token, operator, "启停采集来源");
++        return ApiResponse.ok(sourceService.toggle(id, enabled, operator));
++    }
++
++    @Operation(summary = "试抓一页（只读第一页，不建批次）")
++    @PostMapping("/test")
++    public ApiResponse<CollectSourceDtos.ProbeResult> test(
++            @RequestBody CollectSourceDtos.ProbeRequest request,
++            @RequestHeader(value = "X-Admin-Token", required = false) String token,
++            @RequestHeader(value = "X-Operator", required = false) String operator) {
++        adminGuard.require(token, operator, "试抓采集来源");
++        return ApiResponse.ok(sourceService.probe(request));
++    }
++
++    /** 平台当前解析到哪个来源：手动采集和定时计划页用它显示「实际会抓哪里」。 */
++    @Operation(summary = "平台解析出的采集来源")
++    @GetMapping("/resolve")
++    public ApiResponse<Map<String, Object>> resolve(
++            @RequestParam("platform") String platform,
++            @RequestHeader(value = "X-Admin-Token", required = false) String token,
++            @RequestHeader(value = "X-Operator", required = false) String operator) {
++        adminGuard.require(token, operator, "解析采集来源");
++        CollectSourceResolver.ResolvedSource resolved = resolver.resolveForPlatform(platform);
++        Map<String, Object> body = new LinkedHashMap<>();
++        body.put("platform", platform);
++        body.put("source", resolved == null ? null : resolved.code());
++        body.put("sourceType", resolved == null ? null : resolved.type());
++        body.put("configVersion", resolved == null ? null : resolved.version());
++        body.put("builtin", resolved == null ? null : resolved.builtin());
++        body.put("needsDate", resolved == null ? null : resolved.needsDate());
++        body.put("issue", resolver.issueForPlatform(platform));
++        return ApiResponse.ok(body);
++    }
++}
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceDtos.java b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceDtos.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceDtos.java	1970-01-01 08:00:00
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceDtos.java	2026-11-26 17:09:31
+@@ -0,0 +1,51 @@
++package com.xiaomi.eagle.collect.source;
++
++import java.time.LocalDateTime;
++import java.util.List;
++
++/** 采集来源接口的入参与回执。字段名与页面一一对应，避免前端再翻译一层。 */
++public final class CollectSourceDtos {
++
++    private CollectSourceDtos() {
++    }
++
++    /**
++     * 来源列表/详情。
++     *
++     * @param builtin    来自配置文件，只读；页面上不允许改
++     * @param effective  当前平台解析出来的就是这个来源（同一平台只会有一个 effective）
++     * @param issue      该平台不可用的原因；blank 表示可用
++     * @param lastResult 最近一次试抓结果（内存态，不落库）；null 表示本次启动还没试过
++     */
++    public record SourceView(Long id, String code, String name, String platform, String sourceType,
++                             String baseUrl, String targetTemplate, boolean enabled, boolean builtin,
++                             int configVersion, String updatedBy, LocalDateTime updatedAt,
++                             boolean effective, String issue, ProbeResult lastResult) {
++    }
++
++    /** 保存来源：code 只在新建时生效，修改时以库里的为准（标识变了历史批次就对不上了）。 */
++    public record SaveRequest(String code, String name, String platform, String sourceType,
++                              String baseUrl, String targetTemplate, Boolean enabled, String note,
++                              String operator) {
++    }
++
++    /** 试抓：可以试已保存的来源（id），也可以试还没保存的表单（其余字段）。 */
++    public record ProbeRequest(Long id, String code, String platform, String sourceType,
++                               String baseUrl, String targetTemplate, String sku, String date) {
++    }
++
++    /** 试抓回执：不出异常也给结构化原因，页面按 ok/errorCode 分开渲染。 */
++    public record ProbeResult(boolean ok, int httpStatus, long elapsedMs, String finalUrl, int pages,
++                              int totalItems, List<ProbeItem> items, boolean emptyPage,
++                              String errorCode, String message, LocalDateTime probedAt) {
++
++        public static ProbeResult failure(long elapsedMs, String url, String errorCode, String message) {
++            return new ProbeResult(false, 0, elapsedMs, url, 0, 0, List.of(), false, errorCode, message,
++                    LocalDateTime.now());
++        }
++    }
++
++    /** 试抓看到的少量评论字段；只用于核对格式，不落库。 */
++    public record ProbeItem(String id, String content, String publishTime, Integer score) {
++    }
++}
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceRepository.java b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceRepository.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceRepository.java	1970-01-01 08:00:00
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceRepository.java	2026-11-26 17:09:00
+@@ -0,0 +1,16 @@
++package com.xiaomi.eagle.collect.source;
++
++import org.springframework.data.jpa.repository.JpaRepository;
++
++import java.util.List;
++import java.util.Optional;
++
++/** 采集来源仓储。 */
++public interface CollectSourceRepository extends JpaRepository<CollectSource, Long> {
++
++    Optional<CollectSource> findByCode(String code);
++
++    Optional<CollectSource> findByPlatformIgnoreCase(String platform);
++
++    List<CollectSource> findAllByOrderByPlatformAscCodeAsc();
++}
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceResolver.java b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceResolver.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceResolver.java	1970-01-01 08:00:00
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceResolver.java	2026-11-26 17:30:40
+@@ -0,0 +1,177 @@
++package com.xiaomi.eagle.collect.source;
++
++import com.xiaomi.eagle.collect.config.CollectV3Properties;
++import lombok.RequiredArgsConstructor;
++import org.springframework.stereotype.Component;
++
++import java.net.URI;
++import java.time.LocalDate;
++import java.util.Locale;
++import java.util.Map;
++
++/**
++ * 来源解析的唯一入口：数据库来源与配置文件来源在这里汇成一份「平台 → 来源」。
++ *
++ * <p>为什么不能各读各的：手动采集读 properties、定时计划读 properties、页面读数据库，
++ * 就会出现「页面显示来源 A、定时任务实际抓 B」。解析顺序固定且只有这一处：
++ * <ol>
++ *   <li>数据库里该平台启用的来源（平台唯一键保证最多一个）；</li>
++ *   <li>配置的 {@code platform-sources} 显式映射；</li>
++ *   <li>与平台同名的配置来源；</li>
++ *   <li>显式开启 {@code allow-default-source-fallback} 时才退回默认来源。</li>
++ * </ol>
++ * 都没有就返回 {@code null}，由调用方报出具体原因——绝不静默挑一个源，那等于拿演示数据冒充正式数据。
++ */
++@Component
++@RequiredArgsConstructor
++public class CollectSourceResolver {
++
++    private final CollectSourceRepository repository;
++    private final CollectV3Properties properties;
++    private final CollectTargetGuard guard;
++
++    /** 解析结果：来源标识、类型、允许前缀、目标模板、配置版本、是否只读（来自配置文件）。 */
++    public record ResolvedSource(String code, String type, String baseUrl, String targetTemplate,
++                                 int version, boolean builtin) {
++
++        /** 是否按日取数：模板里有 {date} 就必须在定时执行时把业务日填进去。 */
++        public boolean needsDate() {
++            return targetTemplate != null && targetTemplate.contains("{date}");
++        }
++    }
++
++    /** 平台对应的来源；没有可用来源时返回 null。 */
++    public ResolvedSource resolveForPlatform(String platform) {
++        if (platform == null || platform.isBlank()) {
++            return null;
++        }
++        String key = platform.trim();
++        CollectSource db = repository.findByPlatformIgnoreCase(key).orElse(null);
++        if (db != null) {
++            if (!Boolean.TRUE.equals(db.getEnabled())) {
++                return null;
++            }
++            return new ResolvedSource(db.getCode(), db.getSourceType(), db.getBaseUrl(),
++                    db.getTargetTemplate(), db.getConfigVersion() == null ? 0 : db.getConfigVersion(), false);
++        }
++        String mapped = mappingFor(key);
++        ResolvedSource config = mapped != null && !mapped.isBlank() ? fromConfig(mapped.trim()) : null;
++        if (config != null) {
++            return config;
++        }
++        ResolvedSource sameName = fromConfig(key);
++        if (sameName != null) {
++            return sameName;
++        }
++        if (properties.isAllowDefaultSourceFallback()) {
++            return fromConfig(properties.getDefaultSourceName());
++        }
++        return null;
++    }
++
++    /** 按稳定来源标识取来源（提交批次里显式指定 source 时用）。 */
++    public ResolvedSource byCode(String code) {
++        if (code == null || code.isBlank()) {
++            return null;
++        }
++        CollectSource db = repository.findByCode(code.trim()).orElse(null);
++        if (db != null) {
++            if (!Boolean.TRUE.equals(db.getEnabled())) {
++                return null;
++            }
++            return new ResolvedSource(db.getCode(), db.getSourceType(), db.getBaseUrl(),
++                    db.getTargetTemplate(), db.getConfigVersion() == null ? 0 : db.getConfigVersion(), false);
++        }
++        return fromConfig(code.trim());
++    }
++
++    /** 平台解析不出来源时的原因（给页面与提交回执用）；可用时返回 null。 */
++    public String issueForPlatform(String platform) {
++        if (platform == null || platform.isBlank()) {
++            return "未选择平台，无法解析采集来源";
++        }
++        if (resolveForPlatform(platform) != null) {
++            return null;
++        }
++        CollectSource db = repository.findByPlatformIgnoreCase(platform.trim()).orElse(null);
++        if (db != null && !Boolean.TRUE.equals(db.getEnabled())) {
++            return "平台「" + platform + "」绑定的来源「" + db.getCode() + "」已停用，请先在采集来源里启用或改绑";
++        }
++        String mapped = mappingFor(platform.trim());
++        if (mapped != null && !mapped.isBlank()) {
++            return "平台「" + platform + "」映射的来源「" + mapped + "」未登记（数据库或配置里都没有）";
++        }
++        return "平台「" + platform + "」没有绑定采集来源：请在「采集来源」里新增并绑定该平台";
++    }
++
++    /** 按模板拼目标地址；日期为空时保留 {date} 视为配置错误，交给调用方暴露。 */
++    public String buildTarget(ResolvedSource source, String sku, LocalDate bizDate) {
++        if (source == null) {
++            throw new IllegalStateException("未解析到采集来源，无法生成目标地址");
++        }
++        String template = source.targetTemplate();
++        if (template == null || template.isBlank()) {
++            throw new IllegalStateException("来源 " + source.code() + " 未配置目标模板");
++        }
++        String url = template.replace("{sku}", sku == null ? "" : sku);
++        if (source.needsDate()) {
++            if (bizDate == null) {
++                throw new IllegalStateException("来源 " + source.code() + " 的模板包含 {date}，缺少业务日");
++            }
++            url = url.replace("{date}", bizDate.toString());
++        }
++        if (url.contains("{sku}") || url.contains("{date}")) {
++            throw new IllegalStateException("来源 " + source.code() + " 的目标模板仍有未替换的占位符: " + url);
++        }
++        URI uri = guard.validate(url);
++        return uri.toString();
++    }
++
++    /** 平台映射也大小写不敏感：页面显示的平台名来自维护人员输入，不该因为大小写就解析失败。 */
++    private String mappingFor(String platform) {
++        Map<String, String> map = properties.platformSourceMap();
++        String direct = map.get(platform);
++        if (direct != null) {
++            return direct;
++        }
++        for (Map.Entry<String, String> entry : map.entrySet()) {
++            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(platform)) {
++                return entry.getValue();
++            }
++        }
++        return null;
++    }
++
++    /**
++     * 配置文件里的来源：source 字段当类型，name 当标识。
++     *
++     * <p>大小写不敏感匹配：平台在数据库里统一存大写（TEST / DEMO-DAILY），
++     * 配置里的来源名是小写（demo-daily）。只做精确匹配会让「明明有这个配置来源」被报成
++     * 「没有绑定采集来源」，运维照着提示去新增，反而多出一个重复来源。
++     */
++    private ResolvedSource fromConfig(String name) {
++        Map<String, CollectV3Properties.SourceDefinition> sources = properties.getSources();
++        if (sources == null || sources.isEmpty()) {
++            return null;
++        }
++        String key = sources.containsKey(name) ? name : null;
++        if (key == null) {
++            for (String candidate : sources.keySet()) {
++                if (candidate != null && candidate.equalsIgnoreCase(name)) {
++                    key = candidate;
++                    break;
++                }
++            }
++        }
++        if (key == null) {
++            return null;
++        }
++        CollectV3Properties.SourceDefinition def = sources.get(key);
++        name = key;
++        if (def == null || def.getBaseUrl() == null || def.getBaseUrl().isBlank()) {
++            return null;
++        }
++        return new ResolvedSource(name, def.getSource() == null ? "HTTP" : def.getSource().toUpperCase(Locale.ROOT),
++                def.getBaseUrl(), def.getTargetTemplate(), 0, true);
++    }
++}
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceService.java b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceService.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceService.java	1970-01-01 08:00:00
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectSourceService.java	2026-11-26 17:35:13
+@@ -0,0 +1,358 @@
++package com.xiaomi.eagle.collect.source;
++
++import com.fasterxml.jackson.databind.DeserializationFeature;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++import com.xiaomi.eagle.collect.config.CollectV3Properties;
++import com.xiaomi.eagle.collect.micrawler.WebMagicSourceCollector;
++import com.xiaomi.eagle.common.BusinessException;
++import lombok.RequiredArgsConstructor;
++import lombok.extern.slf4j.Slf4j;
++import org.apache.http.client.config.RequestConfig;
++import org.apache.http.client.methods.CloseableHttpResponse;
++import org.apache.http.client.methods.HttpGet;
++import org.apache.http.impl.client.CloseableHttpClient;
++import org.apache.http.impl.client.HttpClients;
++import org.apache.http.util.EntityUtils;
++import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++import us.codecraft.webmagic.selector.JsonPathSelector;
++
++import java.net.URI;
++import java.time.LocalDate;
++import java.time.LocalDateTime;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Locale;
++import java.util.Map;
++import java.util.concurrent.ConcurrentHashMap;
++import java.util.regex.Pattern;
++
++/**
++ * 采集来源维护 + 试抓。
++ *
++ * <p>三件事必须是同一份校验：保存来源、试抓、提交采集任务。校验只有 {@link CollectTargetGuard} 一份，
++ * 这里只负责「把表单拼成目标地址」再交给它。
++ *
++ * <p>试抓为什么单独发请求，而不是调用 {@code WebMagicSourceCollector.collect}：
++ * 试抓要回答的是「通不通、格式对不对、重定向去哪」，需要 HTTP 状态码、耗时、Location；
++ * 而 {@code collect()} 只返回解析后的记录。复用它会为了拿状态码再发一次请求，测试站日志里会出现
++ * 两行 {@code page=1}，验收时没法解释。解析路径统一引用
++ * {@link WebMagicSourceCollector#REVIEWS_PATH}，保证与正式采集解析同一字段。
++ */
++@Slf4j
++@Service
++@RequiredArgsConstructor
++@ConditionalOnProperty(prefix = "eagle.collect.v3", name = "enabled", havingValue = "true")
++public class CollectSourceService {
++
++    private static final Pattern CODE = Pattern.compile("[A-Za-z0-9_\\-]{2,40}");
++    private static final List<String> TYPES = List.of(CollectSource.TYPE_HTTP, CollectSource.TYPE_MOCK);
++    /** 试抓最多看几条：够核对字段即可，不是把第一页全拉回来。 */
++    private static final int PROBE_ITEMS = 3;
++
++    private final CollectSourceRepository repository;
++    private final CollectSourceResolver resolver;
++    private final CollectTargetGuard guard;
++    private final CollectV3Properties properties;
++
++    private final ObjectMapper mapper = new ObjectMapper()
++            .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
++
++    /** 最近一次试抓结果：只在内存里，重启即清；不落库是因为它随时会过期，存下来反而误导。 */
++    private final Map<String, CollectSourceDtos.ProbeResult> lastProbeByCode = new ConcurrentHashMap<>();
++
++    // ------------------------------------------------------------ 查询
++
++    @Transactional(readOnly = true)
++    public List<CollectSourceDtos.SourceView> list() {
++        List<CollectSourceDtos.SourceView> views = new ArrayList<>();
++        Map<String, CollectSource> dbByPlatform = new LinkedHashMap<>();
++        for (CollectSource s : repository.findAllByOrderByPlatformAscCodeAsc()) {
++            dbByPlatform.put(s.getPlatform().toUpperCase(Locale.ROOT), s);
++            views.add(toView(s));
++        }
++        // 配置来源：只读展示。平台取 platform-sources 的反向映射；没映射时用来源名当平台。
++        Map<String, String> mapping = properties.platformSourceMap();
++        Map<String, String> platformBySource = new LinkedHashMap<>();
++        mapping.forEach((platform, source) -> platformBySource.putIfAbsent(source, platform));
++        properties.getSources().forEach((name, def) -> {
++            String platform = platformBySource.getOrDefault(name, name).toUpperCase(Locale.ROOT);
++            if (dbByPlatform.containsKey(platform)) {
++                // 数据库来源优先：同一平台两行都显示会让人以为两个都能用
++                return;
++            }
++            CollectSourceResolver.ResolvedSource resolved = resolver.byCode(name);
++            boolean effective = resolved != null && resolved.code().equals(
++                    effectiveCode(platform));
++            views.add(new CollectSourceDtos.SourceView(null, name, name, platform,
++                    def.getSource() == null ? "HTTP" : def.getSource().toUpperCase(Locale.ROOT),
++                    def.getBaseUrl(), def.getTargetTemplate(), true, true, 0, "配置文件", null,
++                    effective, resolver.issueForPlatform(platform), lastProbeByCode.get(name)));
++        });
++        return views;
++    }
++
++    public CollectSourceDtos.SourceView get(Long id) {
++        return toView(repository.findById(id)
++                .orElseThrow(() -> new BusinessException(404, "来源不存在: " + id)));
++    }
++
++    private String effectiveCode(String platform) {
++        CollectSourceResolver.ResolvedSource effective = resolver.resolveForPlatform(platform);
++        return effective == null ? null : effective.code();
++    }
++
++    private CollectSourceDtos.SourceView toView(CollectSource s) {
++        String platform = s.getPlatform().toUpperCase(Locale.ROOT);
++        String effective = effectiveCode(platform);
++        String issue = Boolean.TRUE.equals(s.getEnabled()) ? null
++                : "来源已停用：绑定该平台的采集计划将拒绝提交";
++        return new CollectSourceDtos.SourceView(s.getId(), s.getCode(), s.getName(), platform,
++                s.getSourceType(), s.getBaseUrl(), s.getTargetTemplate(), Boolean.TRUE.equals(s.getEnabled()),
++                false, s.getConfigVersion() == null ? 0 : s.getConfigVersion(), s.getUpdatedBy(),
++                s.getUpdatedAt(), s.getCode().equals(effective), issue, lastProbeByCode.get(s.getCode()));
++    }
++
++    // ------------------------------------------------------------ 保存 / 启停
++
++    @Transactional
++    public CollectSourceDtos.SourceView save(Long id, CollectSourceDtos.SaveRequest req, String operatorHeader) {
++        if (req == null) {
++            throw new BusinessException(400, "请求体不能为空");
++        }
++        String operator = firstNonBlank(req.operator(), operatorHeader, "unknown");
++        String platform = requireText(req.platform(), "平台").toUpperCase(Locale.ROOT);
++        String name = requireText(req.name(), "显示名");
++        String type = (req.sourceType() == null || req.sourceType().isBlank()
++                ? CollectSource.TYPE_HTTP : req.sourceType().trim().toUpperCase(Locale.ROOT));
++        if (!TYPES.contains(type)) {
++            throw new BusinessException(400, "来源类型只支持 " + TYPES);
++        }
++        String baseUrl = requireText(req.baseUrl(), "接口地址 / 允许前缀");
++        String template = requireText(req.targetTemplate(), "目标 URL 模板");
++        guard.validateDefinition(baseUrl, template);
++
++        CollectSource entity = id == null ? new CollectSource() : repository.findById(id)
++                .orElseThrow(() -> new BusinessException(404, "来源不存在: " + id));
++        String code = id == null ? requireText(req.code(), "稳定来源标识") : entity.getCode();
++        if (!CODE.matcher(code).matches()) {
++            throw new BusinessException(400, "稳定来源标识只允许字母、数字、下划线和短横线，长度 2~40: " + code);
++        }
++        if (id == null) {
++            repository.findByCode(code).ifPresent(existing -> {
++                throw new BusinessException(400, "来源标识已存在: " + code);
++            });
++        }
++        repository.findByPlatformIgnoreCase(platform).ifPresent(existing -> {
++            if (id == null || !existing.getId().equals(id)) {
++                throw new BusinessException(400, "平台「" + platform + "」已绑定来源「"
++                        + existing.getCode() + "」，请先解绑或改绑；同一平台只允许一个来源");
++            }
++        });
++
++        entity.setCode(code);
++        entity.setName(name);
++        entity.setPlatform(platform);
++        entity.setSourceType(type);
++        entity.setBaseUrl(baseUrl.trim());
++        entity.setTargetTemplate(template.trim());
++        entity.setEnabled(req.enabled() == null ? Boolean.TRUE : req.enabled());
++        entity.setUpdatedBy(operator);
++        entity.setNote(req.note());
++        entity.setUpdatedAt(LocalDateTime.now());
++        if (id == null) {
++            entity.setCreatedAt(LocalDateTime.now());
++            entity.setConfigVersion(1);
++        } else {
++            entity.setConfigVersion((entity.getConfigVersion() == null ? 0 : entity.getConfigVersion()) + 1);
++        }
++        CollectSource saved = repository.save(entity);
++        log.info("采集来源已保存: code={} platform={} version={} by={}",
++                saved.getCode(), saved.getPlatform(), saved.getConfigVersion(), operator);
++        return toView(saved);
++    }
++
++    @Transactional
++    public CollectSourceDtos.SourceView toggle(Long id, Boolean enabled, String operator) {
++        CollectSource entity = repository.findById(id)
++                .orElseThrow(() -> new BusinessException(404, "来源不存在: " + id));
++        entity.setEnabled(enabled != null && enabled);
++        entity.setUpdatedBy(firstNonBlank(operator, "unknown"));
++        entity.setUpdatedAt(LocalDateTime.now());
++        // 启停不动 configVersion：版本是「目标模板那套配置」的凭据，只有改目标/模板/平台才递增。
++        // 把启停也算进去，已排队任务就分不清「目标真的变了」和「只是临时暂停过」。
++        CollectSource saved = repository.save(entity);
++        log.info("采集来源{}: code={} by={}", saved.getEnabled() ? "启用" : "停用", saved.getCode(), operator);
++        return toView(saved);
++    }
++
++    // ------------------------------------------------------------ 试抓
++
++    /**
++     * 试抓一页：只读第一页、最多 3 条，不建批次、不写 Hive、不发 NLP。
++     *
++     * <p>可以试未保存的表单（id 为空时用请求里的字段），这样维护人员不用先存一个半成品配置。
++     */
++    public CollectSourceDtos.ProbeResult probe(CollectSourceDtos.ProbeRequest req) {
++        if (req == null) {
++            throw new BusinessException(400, "请求体不能为空");
++        }
++        String code;
++        String baseUrl;
++        String template;
++        if (req.id() != null) {
++            CollectSource entity = repository.findById(req.id())
++                    .orElseThrow(() -> new BusinessException(404, "来源不存在: " + req.id()));
++            code = entity.getCode();
++            baseUrl = entity.getBaseUrl();
++            template = entity.getTargetTemplate();
++        } else {
++            code = req.code() == null || req.code().isBlank() ? "unsaved" : req.code().trim();
++            baseUrl = req.baseUrl();
++            template = req.targetTemplate();
++            try {
++                guard.validateDefinition(baseUrl, template);
++            } catch (IllegalArgumentException e) {
++                // 还没保存的表单也要给结构化原因：页面要显示「为什么不能抓」，不是抛 400 让人猜
++                CollectSourceDtos.ProbeResult rejected = CollectSourceDtos.ProbeResult.failure(
++                        0, template, "TARGET_REJECTED", e.getMessage());
++                lastProbeByCode.put(code, rejected);
++                return rejected;
++            }
++        }
++        String sku = firstNonBlank(req.sku(), "TEST-9601");
++        String date = firstNonBlank(req.date(), LocalDate.now().toString());
++        String url = template.replace("{sku}", sku).replace("{date}", date);
++        URI uri;
++        try {
++            uri = guard.validate(url);
++        } catch (IllegalArgumentException e) {
++            CollectSourceDtos.ProbeResult result = CollectSourceDtos.ProbeResult.failure(
++                    0, url, "TARGET_REJECTED", e.getMessage());
++            lastProbeByCode.put(code, result);
++            return result;
++        }
++
++        long start = System.nanoTime();
++        int connectTimeout = properties.getHttp().getConnectTimeoutMs();
++        int readTimeout = Math.max(properties.getHttp().getReadTimeoutMs(), 1000);
++        RequestConfig config = RequestConfig.custom()
++                .setConnectTimeout(connectTimeout)
++                .setConnectionRequestTimeout(connectTimeout)
++                .setSocketTimeout(readTimeout)
++                // 试抓不跟随重定向：跳到白名单外的主机等于绕过校验，直接拒绝更安全
++                .setRedirectsEnabled(false)
++                .build();
++        try (CloseableHttpClient client = HttpClients.custom().setDefaultRequestConfig(config).build()) {
++            HttpGet get = new HttpGet(uri);
++            get.setHeader("Accept", "application/json");
++            get.setHeader("User-Agent", "VoiceMind-Collector/3 probe");
++            try (CloseableHttpResponse response = client.execute(get)) {
++                long elapsed = (System.nanoTime() - start) / 1_000_000;
++                int status = response.getStatusLine().getStatusCode();
++                if (status >= 300 && status < 400) {
++                    String location = response.getFirstHeader("Location") == null ? ""
++                            : response.getFirstHeader("Location").getValue();
++                    CollectSourceDtos.ProbeResult result = CollectSourceDtos.ProbeResult.failure(elapsed,
++                            url, "REDIRECT_NOT_ALLOWED",
++                            "来源返回重定向 " + status + " → " + location + "：试抓不跟随重定向，请直接配置最终地址");
++                    lastProbeByCode.put(code, result);
++                    return result;
++                }
++                if (status >= 400) {
++                    CollectSourceDtos.ProbeResult result = CollectSourceDtos.ProbeResult.failure(elapsed,
++                            url, "SOURCE_HTTP_ERROR", "来源返回 HTTP " + status);
++                    lastProbeByCode.put(code, result);
++                    return result;
++                }
++                String body = response.getEntity() == null ? "" : EntityUtils.toString(response.getEntity(), "UTF-8");
++                CollectSourceDtos.ProbeResult parsed = parse(code, url, status, elapsed, body);
++                lastProbeByCode.put(code, parsed);
++                return parsed;
++            }
++        } catch (java.net.SocketTimeoutException e) {
++            CollectSourceDtos.ProbeResult result = CollectSourceDtos.ProbeResult.failure(
++                    (System.nanoTime() - start) / 1_000_000, url, "SOURCE_TIMEOUT",
++                    "请求超时（连接 " + connectTimeout + "ms / 读取 " + readTimeout + "ms）：" + e.getMessage());
++            lastProbeByCode.put(code, result);
++            return result;
++        } catch (Exception e) {
++            CollectSourceDtos.ProbeResult result = CollectSourceDtos.ProbeResult.failure(
++                    (System.nanoTime() - start) / 1_000_000, url, "SOURCE_UNREACHABLE",
++                    "来源不可达：" + e.getMessage());
++            lastProbeByCode.put(code, result);
++            return result;
++        }
++    }
++
++    /** 解析一页：与正式采集共用 {@link WebMagicSourceCollector#REVIEWS_PATH}。 */
++    private CollectSourceDtos.ProbeResult parse(String code, String url, int status, long elapsed, String body) {
++        if (body == null || body.isBlank()) {
++            return CollectSourceDtos.ProbeResult.failure(elapsed, url, "SOURCE_EMPTY_BODY", "响应为空");
++        }
++        JsonNode root;
++        try {
++            root = mapper.readTree(body);
++        } catch (Exception e) {
++            return CollectSourceDtos.ProbeResult.failure(elapsed, url, "SOURCE_FORMAT_CHANGED",
++                    "响应不是合法 JSON：" + e.getMessage());
++        }
++        JsonNode data = root.path("data");
++        if (data.isMissingNode() || data.isNull()) {
++            return CollectSourceDtos.ProbeResult.failure(elapsed, url, "SOURCE_FORMAT_CHANGED",
++                    "响应缺少 data 节点，与采集契约不一致");
++        }
++        List<String> nodes;
++        try {
++            nodes = new JsonPathSelector(WebMagicSourceCollector.REVIEWS_PATH).selectList(body);
++        } catch (Exception e) {
++            return CollectSourceDtos.ProbeResult.failure(elapsed, url, "SOURCE_FORMAT_CHANGED",
++                    "评论列表路径解析失败：" + e.getMessage());
++        }
++        List<CollectSourceDtos.ProbeItem> items = new ArrayList<>();
++        if (nodes != null) {
++            for (String node : nodes) {
++                if (items.size() >= PROBE_ITEMS) {
++                    break;
++                }
++                try {
++                    JsonNode item = mapper.readTree(node);
++                    items.add(new CollectSourceDtos.ProbeItem(
++                            text(item, "id"), text(item, "content"), text(item, "publishTime"),
++                            item.hasNonNull("score") ? item.get("score").asInt() : null));
++                } catch (Exception e) {
++                    log.warn("试抓单条解析失败，跳过: {}", e.getMessage());
++                }
++            }
++        }
++        boolean empty = items.isEmpty();
++        String message = empty
++                ? "响应格式正确，但这一页没有评论（空页）：确认日期/商品参数是否命中数据"
++                : "响应格式正确，共取到 " + items.size() + " 条样例";
++        return new CollectSourceDtos.ProbeResult(true, status, elapsed, url, 1, items.size(), items,
++                empty, null, message, LocalDateTime.now());
++    }
++
++    private static String text(JsonNode node, String field) {
++        return node.hasNonNull(field) ? node.get(field).asText() : null;
++    }
++
++    private static String requireText(String value, String label) {
++        if (value == null || value.isBlank()) {
++            throw new BusinessException(400, label + "不能为空");
++        }
++        return value.trim();
++    }
++
++    private static String firstNonBlank(String... values) {
++        for (String v : values) {
++            if (v != null && !v.isBlank()) {
++                return v.trim();
++            }
++        }
++        return null;
++    }
++}
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectTargetGuard.java b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectTargetGuard.java
+--- a/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectTargetGuard.java	1970-01-01 08:00:00
++++ b/backend/src/main/java/com/xiaomi/eagle/collect/source/CollectTargetGuard.java	2026-11-26 17:11:54
+@@ -0,0 +1,99 @@
++package com.xiaomi.eagle.collect.source;
++
++import com.xiaomi.eagle.collect.config.CollectV3Properties;
++import lombok.RequiredArgsConstructor;
++import org.springframework.stereotype.Component;
++
++import java.net.URI;
++import java.net.URLDecoder;
++import java.nio.charset.StandardCharsets;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * 采集目标校验：保存来源、试抓、提交任务三处共用同一份规则。
++ *
++ * <p>为什么必须共用：只要有一处放松，「页面上保存不进去的地址」就能通过直接调接口提交批次跑出去。
++ * 校验只有一份实现，才有「页面能存 = 采集能跑」这个等价关系。
++ *
++ * <p>规则（顺序固定，先便宜后昂贵）：
++ * <ol>
++ *   <li>只允许 http/https，不接受 file/jar/ftp 等；</li>
++ *   <li>不允许带 userInfo（{@code http://user:pass@host} 会泄露凭据进日志）；</li>
++ *   <li>主机必须在 {@code allowed-hosts} 白名单里（大小写不敏感）；</li>
++ *   <li>端口必须在 {@code allowed-ports} 里——只限主机不够，127.0.0.1:3306 也在白名单主机上；</li>
++ *   <li>路径不能为空（{@code http://host} 这种「整个站点」不是受控来源）；</li>
++ *   <li>查询串里不允许出现换行/回车，避免请求头注入。</li>
++ * </ol>
++ */
++@Component
++@RequiredArgsConstructor
++public class CollectTargetGuard {
++
++    private final CollectV3Properties properties;
++
++    /** 校验一个已经拼好的目标地址；不合法直接抛 {@link IllegalArgumentException}，消息是给人看的。 */
++    public URI validate(String rawUrl) {
++        if (rawUrl == null || rawUrl.isBlank()) {
++            throw new IllegalArgumentException("目标地址不能为空");
++        }
++        if (rawUrl.contains("\n") || rawUrl.contains("\r")) {
++            throw new IllegalArgumentException("目标地址包含换行符，拒绝请求头注入");
++        }
++        String url = URLDecoder.decode(rawUrl.trim(), StandardCharsets.UTF_8);
++        URI uri;
++        try {
++            uri = URI.create(url);
++        } catch (Exception e) {
++            throw new IllegalArgumentException("目标地址不合法: " + rawUrl);
++        }
++        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
++        if (!"http".equals(scheme) && !"https".equals(scheme)) {
++            throw new IllegalArgumentException("目标只允许 http/https: " + url);
++        }
++        if (uri.getUserInfo() != null) {
++            throw new IllegalArgumentException("目标地址不允许携带用户名口令: " + url);
++        }
++        String host = uri.getHost();
++        if (host == null || host.isBlank()) {
++            throw new IllegalArgumentException("目标地址缺少主机: " + url);
++        }
++        final String hostKey = host.toLowerCase(Locale.ROOT);
++        List<String> hosts = properties.getAllowedHosts();
++        boolean hostAllowed = hosts != null && hosts.stream()
++                .filter(h -> h != null && !h.isBlank())
++                .anyMatch(h -> h.trim().toLowerCase(Locale.ROOT).equals(hostKey));
++        if (!hostAllowed) {
++            throw new IllegalArgumentException("目标主机不在白名单: " + host);
++        }
++        int port = uri.getPort() == -1 ? ("https".equals(scheme) ? 443 : 80) : uri.getPort();
++        List<Integer> ports = properties.getAllowedPorts();
++        boolean portAllowed = ports != null && ports.contains(port);
++        if (!portAllowed) {
++            throw new IllegalArgumentException("目标端口不在白名单: " + port + "（允许 " + ports + "）");
++        }
++        String path = uri.getPath();
++        if (path == null || path.isBlank() || "/".equals(path)) {
++            throw new IllegalArgumentException("目标地址必须带具体接口路径，不能只填站点根: " + url);
++        }
++        return uri;
++    }
++
++    /** 来源落库前的整体校验：baseUrl 合法、模板以 baseUrl 开头、模板含 {sku}。 */
++    public void validateDefinition(String baseUrl, String targetTemplate) {
++        URI base = validate(baseUrl);
++        if (targetTemplate == null || targetTemplate.isBlank()) {
++            throw new IllegalArgumentException("目标模板不能为空");
++        }
++        if (!targetTemplate.contains("{sku}")) {
++            throw new IllegalArgumentException("目标模板必须包含 {sku}，否则同一来源无法按商品取数");
++        }
++        String baseText = baseUrl.trim();
++        if (!targetTemplate.startsWith(baseText)) {
++            throw new IllegalArgumentException("目标模板必须以允许前缀开头: " + baseText);
++        }
++        // 模板本身不能把地址带出白名单：把占位符替换成样例值后再验一次
++        String sample = targetTemplate.replace("{sku}", "SAMPLE").replace("{date}", "2026-01-01");
++        validate(sample);
++    }
++}
+diff -ruN a/backend/src/main/java/com/xiaomi/eagle/service/CrawlScheduleService.java b/backend/src/main/java/com/xiaomi/eagle/service/CrawlScheduleService.java
+--- a/backend/src/main/java/com/xiaomi/eagle/service/CrawlScheduleService.java	2026-11-26 10:47:55
++++ b/backend/src/main/java/com/xiaomi/eagle/service/CrawlScheduleService.java	2026-11-26 17:24:52
+@@ -51,6 +51,8 @@
+     /** V3 批次提交入口：开启后定时与手动都走「批次 → MQ → 员工」，不再同步执行。 */
+     private final CollectBatchService collectBatchService;
+     private final CollectV3Properties collectV3Properties;
++    /** 来源解析与范围规划、试抓共用一份：计划页显示的来源必须就是要抓的那个。 */
++    private final com.xiaomi.eagle.collect.source.CollectSourceResolver collectSourceResolver;
+     private final CollectBatchRepository collectBatchRepository;
+     private final CollectTaskRepository collectTaskRepository;
+ 
+@@ -74,8 +76,9 @@
+         s.setCronExpr(cronExpr(s));
+         s.setFrequencyText(frequencyText(s));
+         s.setProductScope(productScope(s));
+-        s.setPlatformSource(collectV3Properties.sourceForPlatform(s.getPlatform()));
+-        s.setPlatformSourceIssue(collectV3Properties.sourceIssueForPlatform(s.getPlatform()));
++        var boundSource = collectSourceResolver.resolveForPlatform(s.getPlatform());
++        s.setPlatformSource(boundSource == null ? null : boundSource.code());
++        s.setPlatformSourceIssue(collectSourceResolver.issueForPlatform(s.getPlatform()));
+         s.setLastTriggerAt(s.getLastRunTime());
+         fillLastBatch(s);
+         s.setManualRunBlockedReason(manualRunBlockedReason(s));
+@@ -158,8 +161,12 @@
+      */
+     private String runAsCollectBatch(CrawlSchedule s, List<Product> selected,
+                                      String triggerType, String triggerKey, boolean advanceNextRun) {
+-        String sourceName = requireSourceName(s);
++        var source = requireSource(s);
++        String sourceName = source.code();
+         LocalDateTime now = LocalDateTime.now(CollectContracts.BUSINESS_ZONE);
++        // {date} 填哪一天：定时 03:00 跑的是前一天的数据，手动试跑是「现在这一天」。
++        // 来源模板不带 {date} 时这个值不参与拼接，填了也不影响目标地址。
++        java.time.LocalDate bizDate = "SCHEDULE".equals(triggerType) ? now.toLocalDate().minusDays(1) : now.toLocalDate();
+ 
+         // 同一时间窗已提交过：不重复建批次，只记一次「窗口已提交」
+         CollectBatch existing = triggerKey == null ? null
+@@ -181,8 +188,8 @@
+ 
+         List<com.xiaomi.eagle.collect.caifeng.CollectBatchDtos.SubmitTask> tasks = new ArrayList<>();
+         for (Product p : selected) {
+-            String target = collectV3Properties.buildTarget(sourceName, p.getSku() == null
+-                    ? String.valueOf(p.getId()) : p.getSku());
++            String target = collectSourceResolver.buildTarget(source, p.getSku() == null
++                    ? String.valueOf(p.getId()) : p.getSku(), bizDate);
+             tasks.add(new com.xiaomi.eagle.collect.caifeng.CollectBatchDtos.SubmitTask(
+                     "p" + p.getId(),
+                     s.getTaskType() == null ? "COMMENT" : s.getTaskType(),
+@@ -306,7 +313,8 @@
+         if (!Boolean.TRUE.equals(s.getEnabled())) {
+             return "计划已停用，先启用再试跑";
+         }
+-        return collectV3Properties.sourceIssueForPlatform(s.getPlatform());
++        // 与真正提交时同一份解析：这里说「能跑」，执行时就不能因为来源只登记在数据库里而被拦下
++        return collectSourceResolver.issueForPlatform(s.getPlatform());
+     }
+ 
+     private String productScope(CrawlSchedule s) {
+@@ -375,12 +383,16 @@
+     }
+ 
+     /** 计划使用的受控数据源：只认显式映射；没有映射就是配置错误，不退回 demo 源。 */
+-    private String requireSourceName(CrawlSchedule s) {
+-        String sourceName = collectV3Properties.sourceForPlatform(s.getPlatform());
+-        if (sourceName == null) {
+-            throw new BusinessException(400, collectV3Properties.sourceIssueForPlatform(s.getPlatform()));
++    /**
++     * 计划绑定平台的来源。解析不到直接抛业务异常：这次提交必须停下并记原因，
++     * 不能拿默认来源顶上——计划页写着「抓测试站」，实际抓了别处，是最难查的一类问题。
++     */
++    private com.xiaomi.eagle.collect.source.CollectSourceResolver.ResolvedSource requireSource(CrawlSchedule s) {
++        var source = collectSourceResolver.resolveForPlatform(s.getPlatform());
++        if (source == null) {
++            throw new BusinessException(400, collectSourceResolver.issueForPlatform(s.getPlatform()));
+         }
+-        return sourceName;
++        return source;
+     }
+ 
+     // ------------------------------------------------------------ 内部
+diff -ruN a/backend/src/main/resources/db/collect-source-20261126.sql b/backend/src/main/resources/db/collect-source-20261126.sql
+--- a/backend/src/main/resources/db/collect-source-20261126.sql	1970-01-01 08:00:00
++++ b/backend/src/main/resources/db/collect-source-20261126.sql	2026-11-26 17:13:02
+@@ -0,0 +1,37 @@
++-- 采集来源管理 + 任务来源版本追溯（2026-11-26）
++-- 目标库：voicemind_v3（生产同名库）。本地 ddl-auto=update 会自动建表，这里给生产走增量。
++-- 不改旧表结构语义：只加列，不动既有数据；collect_task.source 放宽到 64 以容纳页面配置的来源标识。
++
++CREATE TABLE IF NOT EXISTS collect_source (
++    id              BIGINT       NOT NULL AUTO_INCREMENT,
++    code            VARCHAR(40)  NOT NULL COMMENT '稳定来源标识：写进任务与归档，创建后不可改',
++    name            VARCHAR(80)  NOT NULL COMMENT '显示名',
++    platform        VARCHAR(32)  NOT NULL COMMENT '绑定平台（大写）；同一平台只允许一个来源',
++    source_type     VARCHAR(16)  NOT NULL DEFAULT 'HTTP' COMMENT 'HTTP / MOCK',
++    base_url        VARCHAR(512) DEFAULT NULL COMMENT '允许的目标前缀',
++    target_template VARCHAR(1024) DEFAULT NULL COMMENT '目标模板，支持 {sku} 与 {date}',
++    enabled         TINYINT(1)   NOT NULL DEFAULT 1,
++    config_version  INT          NOT NULL DEFAULT 1 COMMENT '每次保存 +1，用于追溯排队时的地址版本',
++    updated_by      VARCHAR(64)  DEFAULT NULL,
++    note            TEXT         DEFAULT NULL,
++    created_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
++    updated_at      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
++    PRIMARY KEY (id),
++    UNIQUE KEY uk_collect_source_code (code),
++    UNIQUE KEY uk_collect_source_platform (platform),
++    KEY idx_collect_source_enabled (enabled)
++) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '受控评论采集来源';
++
++-- 已排队任务要能说清「提交时用的是哪一版来源地址」
++ALTER TABLE collect_task
++    MODIFY COLUMN source VARCHAR(64) NOT NULL COMMENT '来源标识（如 demo / test-station）';
++
++SET @col_exists := (SELECT COUNT(*) FROM information_schema.columns
++                    WHERE table_schema = DATABASE() AND table_name = 'collect_task'
++                      AND column_name = 'source_version');
++SET @ddl := IF(@col_exists = 0,
++    'ALTER TABLE collect_task ADD COLUMN source_version INT DEFAULT NULL COMMENT ''提交时的来源配置版本；0/空表示未记录'' AFTER source',
++    'SELECT 1');
++PREPARE stmt FROM @ddl;
++EXECUTE stmt;
++DEALLOCATE PREPARE stmt;
+diff -ruN a/backend/src/test/java/com/xiaomi/eagle/test/collect/CollectSourceTargetTest.java b/backend/src/test/java/com/xiaomi/eagle/test/collect/CollectSourceTargetTest.java
+--- a/backend/src/test/java/com/xiaomi/eagle/test/collect/CollectSourceTargetTest.java	1970-01-01 08:00:00
++++ b/backend/src/test/java/com/xiaomi/eagle/test/collect/CollectSourceTargetTest.java	2026-11-26 17:35:28
+@@ -0,0 +1,316 @@
++package com.xiaomi.eagle.test.collect;
++
++import com.sun.net.httpserver.HttpServer;
++import com.xiaomi.eagle.collect.config.CollectV3Properties;
++import com.xiaomi.eagle.collect.source.CollectSource;
++import com.xiaomi.eagle.collect.source.CollectSourceDtos;
++import com.xiaomi.eagle.collect.source.CollectSourceRepository;
++import com.xiaomi.eagle.collect.source.CollectSourceResolver;
++import com.xiaomi.eagle.collect.source.CollectSourceService;
++import com.xiaomi.eagle.collect.source.CollectTargetGuard;
++import com.xiaomi.eagle.common.BusinessException;
++import org.junit.jupiter.api.AfterEach;
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++
++import java.io.OutputStream;
++import java.net.InetSocketAddress;
++import java.nio.charset.StandardCharsets;
++import java.time.LocalDate;
++import java.util.List;
++import java.util.Optional;
++
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertNull;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++import static org.junit.jupiter.api.Assertions.assertTrue;
++import static org.mockito.ArgumentMatchers.any;
++import static org.mockito.ArgumentMatchers.anyString;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++/**
++ * 采集来源：目标校验、平台解析、试抓三段的验收。
++ *
++ * <p>这几条断言对应三类真实事故：
++ * <ul>
++ *   <li>白名单只看主机不看端口 → 采集器被当成内网探测工具（127.0.0.1:3306 也放行）；</li>
++ *   <li>平台解析各读一份配置 → 页面显示来源 A、定时任务实际抓 B；</li>
++ *   <li>试抓把「格式变了」和「真实空页」混成一个 ok → 维护人员以为来源没问题。</li>
++ * </ul>
++ */
++class CollectSourceTargetTest {
++
++    private CollectV3Properties properties;
++    private CollectTargetGuard guard;
++    private CollectSourceRepository repository;
++    private CollectSourceResolver resolver;
++    private HttpServer server;
++    private int serverPort;
++
++    @BeforeEach
++    void setUp() {
++        properties = new CollectV3Properties();
++        properties.setAllowedHosts(List.of("127.0.0.1", "localhost"));
++        guard = new CollectTargetGuard(properties);
++        repository = mock(CollectSourceRepository.class);
++        when(repository.findByPlatformIgnoreCase(anyString())).thenReturn(Optional.empty());
++        when(repository.findByCode(anyString())).thenReturn(Optional.empty());
++        when(repository.save(any(CollectSource.class))).thenAnswer(inv -> inv.getArgument(0));
++        resolver = new CollectSourceResolver(repository, properties, guard);
++    }
++
++    @AfterEach
++    void tearDown() {
++        if (server != null) {
++            server.stop(0);
++        }
++    }
++
++    // ---------------------------------------------------------- 目标校验
++
++    @Test
++    void guardRejectsProtocolHostPortAndRootPath() {
++        assertTrue(guard.validate("http://127.0.0.1:18082/reviews?sku=1").getHost().equals("127.0.0.1"));
++
++        IllegalArgumentException scheme = assertThrows(IllegalArgumentException.class,
++                () -> guard.validate("ftp://127.0.0.1:18082/reviews"));
++        assertTrue(scheme.getMessage().contains("http/https"), scheme.getMessage());
++
++        IllegalArgumentException host = assertThrows(IllegalArgumentException.class,
++                () -> guard.validate("http://example.com/reviews"));
++        assertTrue(host.getMessage().contains("白名单"), host.getMessage());
++
++        // 主机在白名单但端口不在：这正是「用采集器探内网」的入口
++        IllegalArgumentException port = assertThrows(IllegalArgumentException.class,
++                () -> guard.validate("http://127.0.0.1:3306/reviews"));
++        assertTrue(port.getMessage().contains("端口"), port.getMessage());
++
++        IllegalArgumentException root = assertThrows(IllegalArgumentException.class,
++                () -> guard.validate("http://127.0.0.1:18082/"));
++        assertTrue(root.getMessage().contains("路径"), root.getMessage());
++
++        IllegalArgumentException userInfo = assertThrows(IllegalArgumentException.class,
++                () -> guard.validate("http://u:p@127.0.0.1:18082/reviews"));
++        assertTrue(userInfo.getMessage().contains("用户名口令"), userInfo.getMessage());
++    }
++
++    @Test
++    void guardValidatesTemplateAgainstPrefixAndSku() {
++        IllegalArgumentException noSku = assertThrows(IllegalArgumentException.class,
++                () -> guard.validateDefinition("http://127.0.0.1:18082/reviews",
++                        "http://127.0.0.1:18082/reviews?date={date}"));
++        assertTrue(noSku.getMessage().contains("{sku}"), noSku.getMessage());
++
++        IllegalArgumentException escape = assertThrows(IllegalArgumentException.class,
++                () -> guard.validateDefinition("http://127.0.0.1:18082/reviews",
++                        "http://127.0.0.1:9999/reviews?sku={sku}"));
++        assertTrue(escape.getMessage().contains("开头"), escape.getMessage());
++
++        // 合法模板：带 {date} 也算合法，由解析器决定业务日
++        guard.validateDefinition("http://127.0.0.1:18082/reviews",
++                "http://127.0.0.1:18082/reviews?sku={sku}&date={date}");
++    }
++
++    // ---------------------------------------------------------- 平台解析
++
++    @Test
++    void dbSourceWinsOverConfigAndDisabledBlocksEverything() {
++        properties.setPlatformSources(List.of("TEST=test-config"));
++        CollectV3Properties.SourceDefinition def = new CollectV3Properties.SourceDefinition();
++        def.setSource("HTTP");
++        def.setBaseUrl("http://127.0.0.1:18082/reviews");
++        def.setTargetTemplate("http://127.0.0.1:18082/reviews?sku={sku}&date={date}");
++        properties.getSources().put("test-config", def);
++
++        // 没有数据库来源时走配置映射
++        assertEquals("test-config", resolver.resolveForPlatform("TEST").code());
++
++        CollectSource db = dbSource("test-station", "TEST", true);
++        when(repository.findByPlatformIgnoreCase("TEST")).thenReturn(Optional.of(db));
++        assertEquals("test-station", resolver.resolveForPlatform("TEST").code());
++        assertFalse(resolver.resolveForPlatform("TEST").builtin());
++
++        // 数据库来源停用 → 整条链断掉，不回落到配置来源：页面上写着停用，就不能偷偷用别的源
++        db.setEnabled(false);
++        assertNull(resolver.resolveForPlatform("TEST"));
++        assertTrue(resolver.issueForPlatform("TEST").contains("已停用"), resolver.issueForPlatform("TEST"));
++    }
++
++    @Test
++    void unresolvedPlatformGivesActionableReason() {
++        assertNull(resolver.resolveForPlatform("TEST"));
++        assertTrue(resolver.issueForPlatform("TEST").contains("没有绑定采集来源"));
++
++        properties.setPlatformSources(List.of("TEST=ghost"));
++        assertTrue(resolver.issueForPlatform("TEST").contains("未登记"), resolver.issueForPlatform("TEST"));
++    }
++
++    @Test
++    void buildTargetFillsDateAndRejectsMissingDate() {
++        CollectSourceResolver.ResolvedSource src = new CollectSourceResolver.ResolvedSource(
++                "test-station", "HTTP", "http://127.0.0.1:18082/reviews",
++                "http://127.0.0.1:18082/reviews?sku={sku}&date={date}", 3, false);
++        assertTrue(src.needsDate());
++        assertEquals("http://127.0.0.1:18082/reviews?sku=TEST-9601&date=2026-11-24",
++                resolver.buildTarget(src, "TEST-9601", LocalDate.of(2026, 11, 24)));
++        IllegalStateException missing = assertThrows(IllegalStateException.class,
++                () -> resolver.buildTarget(src, "TEST-9601", null));
++        assertTrue(missing.getMessage().contains("业务日"), missing.getMessage());
++    }
++
++    @Test
++    void workerTargetResolverAcceptsDbSourceAndRejectsEscape() {
++        when(repository.findByCode("test-station"))
++                .thenReturn(Optional.of(dbSource("test-station", "TEST", true)));
++        com.xiaomi.eagle.collect.contract.CollectTargetResolver targetResolver =
++                new com.xiaomi.eagle.collect.contract.CollectTargetResolver(resolver, guard);
++
++        var resolved = targetResolver.resolve("test-station",
++                "http://127.0.0.1:18082/reviews?sku=TEST-9601&date=2026-11-24");
++        assertEquals("HTTP", resolved.sourceType());
++
++        // 同一主机、同一端口，但路径超出该来源允许前缀：员工侧也必须拦住
++        IllegalArgumentException escape = assertThrows(IllegalArgumentException.class,
++                () -> targetResolver.resolve("test-station", "http://127.0.0.1:18082/other?sku=1"));
++        assertTrue(escape.getMessage().contains("允许范围"), escape.getMessage());
++
++        IllegalArgumentException unknown = assertThrows(IllegalArgumentException.class,
++                () -> targetResolver.resolve("ghost-source", "http://127.0.0.1:18082/reviews?sku=1"));
++        assertTrue(unknown.getMessage().contains("未在受控配置"), unknown.getMessage());
++    }
++
++    @Test
++    void toggleKeepsConfigVersionSoQueuedTasksCanTellPauseFromTargetChange() {
++        CollectSource existing = dbSource("test-station", "TEST", true);
++        existing.setId(1L);
++        existing.setConfigVersion(1);
++        when(repository.findById(1L)).thenReturn(Optional.of(existing));
++
++        CollectSourceService service = new CollectSourceService(repository, resolver, guard, properties);
++        service.toggle(1L, false, "hermes");
++
++        assertFalse(existing.getEnabled());
++        assertEquals(1, existing.getConfigVersion(), "启停不该改配置版本");
++    }
++
++    // ---------------------------------------------------------- 保存与试抓
++
++    @Test
++    void saveRejectsBadCodeAndDuplicatePlatform() {
++        CollectSourceService service = new CollectSourceService(repository, resolver, guard, properties);
++
++        BusinessException badCode = assertThrows(BusinessException.class, () -> service.save(null,
++                new CollectSourceDtos.SaveRequest("bad code!", "测试站", "TEST", "HTTP",
++                        "http://127.0.0.1:18082/reviews",
++                        "http://127.0.0.1:18082/reviews?sku={sku}", true, null, "tester"), null));
++        assertTrue(badCode.getMessage().contains("来源标识"), badCode.getMessage());
++
++        CollectSource existing = dbSource("demo", "DEMO", true);
++        existing.setId(7L);
++        when(repository.findByPlatformIgnoreCase("TEST")).thenReturn(Optional.of(existing));
++        BusinessException dup = assertThrows(BusinessException.class, () -> service.save(null,
++                new CollectSourceDtos.SaveRequest("test-station", "测试站", "TEST", "HTTP",
++                        "http://127.0.0.1:18082/reviews",
++                        "http://127.0.0.1:18082/reviews?sku={sku}", true, null, "tester"), null));
++        assertTrue(dup.getMessage().contains("已绑定来源"), dup.getMessage());
++    }
++
++    @Test
++    void saveBumpsVersionAndKeepsCode() {
++        CollectSourceService service = new CollectSourceService(repository, resolver, guard, properties);
++        CollectSource existing = dbSource("test-station", "TEST", true);
++        existing.setId(9L);
++        existing.setConfigVersion(4);
++        when(repository.findById(9L)).thenReturn(Optional.of(existing));
++
++        CollectSourceDtos.SourceView view = service.save(9L, new CollectSourceDtos.SaveRequest(
++                "ignored-code", "测试站", "TEST", "HTTP",
++                "http://127.0.0.1:18082/reviews",
++                "http://127.0.0.1:18082/reviews?sku={sku}&date={date}", false, "改地址", "tester"), null);
++
++        assertEquals("test-station", view.code(), "来源标识不允许改：历史批次靠它对账");
++        assertEquals(5, view.configVersion());
++        assertFalse(view.enabled());
++    }
++
++    @Test
++    void probeDistinguishesFormatChangeEmptyPageAndSuccess() throws Exception {
++        startServerWith("/reviews", exchange -> {
++            String q = exchange.getRequestURI().getQuery() == null ? "" : exchange.getRequestURI().getQuery();
++            String body;
++            if (q.contains("sku=BAD-JSON")) {
++                body = "{not-json";
++            } else if (q.contains("sku=EMPTY")) {
++                body = "{\"data\":{\"sku\":\"EMPTY\",\"reviews\":[]}}";
++            } else {
++                body = "{\"data\":{\"sku\":\"TEST-9601\",\"reviews\":["
++                        + "{\"id\":\"r1\",\"content\":\"瓶口漏液\",\"publishTime\":\"2026-11-24 10:30:00\",\"score\":1},"
++                        + "{\"id\":\"r2\",\"content\":\"回购\",\"publishTime\":\"2026-11-24 11:00:00\",\"score\":5}]}}";
++            }
++            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
++            exchange.getResponseHeaders().add("Content-Type", "application/json; charset=utf-8");
++            exchange.sendResponseHeaders(200, bytes.length);
++            try (OutputStream os = exchange.getResponseBody()) {
++                os.write(bytes);
++            }
++        });
++        properties.setAllowedPorts(List.of(serverPort));
++        CollectSourceService service = new CollectSourceService(repository, resolver, guard, properties);
++        String template = "http://127.0.0.1:" + serverPort + "/reviews?sku={sku}&date={date}";
++
++        CollectSourceDtos.ProbeResult ok = service.probe(new CollectSourceDtos.ProbeRequest(null,
++                "probe", "TEST", "HTTP", "http://127.0.0.1:" + serverPort + "/reviews", template,
++                "TEST-9601", "2026-11-24"));
++        assertTrue(ok.ok());
++        assertEquals(2, ok.totalItems());
++        assertEquals("瓶口漏液", ok.items().get(0).content());
++        assertEquals(1, ok.items().get(0).score());
++
++        CollectSourceDtos.ProbeResult empty = service.probe(new CollectSourceDtos.ProbeRequest(null,
++                "probe", "TEST", "HTTP", "http://127.0.0.1:" + serverPort + "/reviews", template,
++                "EMPTY", "2026-11-24"));
++        assertTrue(empty.ok());
++        assertTrue(empty.emptyPage(), "空页是正式行为，不能当失败");
++
++        CollectSourceDtos.ProbeResult broken = service.probe(new CollectSourceDtos.ProbeRequest(null,
++                "probe", "TEST", "HTTP", "http://127.0.0.1:" + serverPort + "/reviews", template,
++                "BAD-JSON", "2026-11-24"));
++        assertFalse(broken.ok());
++        assertEquals("SOURCE_FORMAT_CHANGED", broken.errorCode());
++    }
++
++    @Test
++    void probeRejectsTargetOutsideWhitelist() {
++        CollectSourceService service = new CollectSourceService(repository, resolver, guard, properties);
++        CollectSourceDtos.ProbeResult rejected = service.probe(new CollectSourceDtos.ProbeRequest(null,
++                "probe", "TEST", "HTTP", "http://10.0.0.9/reviews",
++                "http://10.0.0.9/reviews?sku={sku}", "TEST-9601", "2026-11-24"));
++        assertFalse(rejected.ok());
++        assertEquals("TARGET_REJECTED", rejected.errorCode());
++        assertTrue(rejected.message().contains("白名单"), rejected.message());
++    }
++
++    // ---------------------------------------------------------- helpers
++
++    private CollectSource dbSource(String code, String platform, boolean enabled) {
++        CollectSource s = new CollectSource();
++        s.setCode(code);
++        s.setName(code);
++        s.setPlatform(platform);
++        s.setSourceType(CollectSource.TYPE_HTTP);
++        s.setBaseUrl("http://127.0.0.1:18082/reviews");
++        s.setTargetTemplate("http://127.0.0.1:18082/reviews?sku={sku}&date={date}");
++        s.setEnabled(enabled);
++        s.setConfigVersion(2);
++        return s;
++    }
++
++    private void startServerWith(String path, com.sun.net.httpserver.HttpHandler handler) throws Exception {
++        server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
++        serverPort = server.getAddress().getPort();
++        server.createContext(path, handler);
++        server.start();
++    }
++}
+diff -ruN a/backend/src/test/java/com/xiaomi/eagle/test/collect/ScheduleTriggerTest.java b/backend/src/test/java/com/xiaomi/eagle/test/collect/ScheduleTriggerTest.java
+--- a/backend/src/test/java/com/xiaomi/eagle/test/collect/ScheduleTriggerTest.java	2026-11-26 10:42:07
++++ b/backend/src/test/java/com/xiaomi/eagle/test/collect/ScheduleTriggerTest.java	2026-11-26 17:31:45
+@@ -178,11 +178,13 @@
+         CrawlSchedule view = scheduleService.list().stream()
+                 .filter(s -> s.getId().equals(plan.getId())).findFirst().orElseThrow();
+         assertNull(view.getPlatformSource());
+-        assertTrue(view.getPlatformSourceIssue().contains("未配置正式数据源映射"), view.getPlatformSourceIssue());
+-        assertTrue(view.getManualRunBlockedReason().contains("数据源"), view.getManualRunBlockedReason());
++        // 来源解析统一到 CollectSourceResolver 后，提示语变成「没有绑定采集来源」并指路到页面上新；
++        // 断言仍然只认「解析不到 + 不许回退 demo」，不锁死具体措辞。
++        assertTrue(view.getPlatformSourceIssue().contains("没有绑定采集来源"), view.getPlatformSourceIssue());
++        assertTrue(view.getManualRunBlockedReason().contains("采集来源"), view.getManualRunBlockedReason());
+ 
+         BusinessException e = assertThrows(BusinessException.class, () -> scheduleService.runNow(plan.getId()));
+-        assertTrue(e.getMessage().contains("未配置正式数据源映射"), e.getMessage());
++        assertTrue(e.getMessage().contains("没有绑定采集来源"), e.getMessage());
+         assertTrue(!e.getMessage().contains("已提交"), "不得回退 demo 源后假装提交成功");
+         assertEquals(0, batches.count());
+     }

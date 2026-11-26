@@ -1,0 +1,1112 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>分析助手静态预览 — 美妆舆情监控</title>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+  <style>
+    :root {
+      --eagle-navy: #0a1d38;
+      --eagle-navy-2: #123056;
+      --eagle-primary: #1e6fff;
+      --eagle-teal: #00b4a6;
+      --eagle-orange: #ff6a00;
+      --eagle-good: #16a34a;
+      --eagle-mid: #f59e0b;
+      --eagle-bad: #ef4444;
+      --eagle-bg: #f2f4f8;
+      --eagle-card: #ffffff;
+      --eagle-border: #e6e9f0;
+      --eagle-text: #1f2937;
+      --eagle-text-2: #6b7280;
+      --eagle-radius: 10px;
+      --eagle-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 16px rgba(16, 24, 40, 0.06);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; padding: 0; }
+    body {
+      font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif;
+      background: var(--eagle-bg);
+      color: var(--eagle-text);
+      font-size: 14px;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, textarea { font-family: inherit; }
+    button { cursor: pointer; }
+
+    /* ---------- 模拟后台布局 ---------- */
+    .eagle-layout { display: flex; height: 100vh; overflow: hidden; }
+    .eagle-sidebar {
+      width: 232px; flex-shrink: 0;
+      background: linear-gradient(180deg, var(--eagle-navy) 0%, #0d2440 100%);
+      display: flex; flex-direction: column; color: #fff;
+    }
+    .eagle-logo {
+      height: 60px; display: flex; align-items: center; gap: 10px;
+      padding: 0 18px; border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    .eagle-logo__mark {
+      width: 32px; height: 32px; border-radius: 9px;
+      background: linear-gradient(135deg, var(--eagle-primary), var(--eagle-teal));
+      display: flex; align-items: center; justify-content: center;
+      font-size: 17px; font-weight: 700; letter-spacing: -1px;
+    }
+    .eagle-logo__text b { display: block; font-size: 15px; letter-spacing: 0.5px; line-height: 1.2; }
+    .eagle-logo__text span { font-size: 11px; color: rgba(255,255,255,0.45); }
+    .eagle-menu { flex: 1; overflow-y: auto; padding: 12px 10px 20px; }
+    .eagle-menu__group {
+      font-size: 11px; color: rgba(255,255,255,0.35);
+      padding: 14px 12px 6px; letter-spacing: 1px;
+    }
+    .eagle-menu__item {
+      display: flex; align-items: center; gap: 10px;
+      padding: 10px 12px; margin-bottom: 2px; border-radius: 8px;
+      color: rgba(255,255,255,0.72); font-size: 13.5px;
+      text-decoration: none; transition: all 0.18s ease;
+    }
+    .eagle-menu__item:hover { background: rgba(255,255,255,0.07); color: #fff; }
+    .eagle-menu__item.is-active {
+      background: linear-gradient(90deg, rgba(30,111,255,0.95), rgba(0,180,166,0.85));
+      color: #fff; font-weight: 600;
+      box-shadow: 0 4px 12px rgba(30,111,255,0.28);
+    }
+    .eagle-menu__item svg { width: 16px; height: 16px; flex-shrink: 0; }
+    .eagle-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .eagle-header {
+      height: 60px; flex-shrink: 0; background: #fff;
+      border-bottom: 1px solid var(--eagle-border);
+      display: flex; align-items: center; justify-content: space-between; padding: 0 22px;
+    }
+    .eagle-header__title { font-size: 17px; font-weight: 600; }
+    .eagle-header__title small {
+      font-size: 12px; color: var(--eagle-text-2); font-weight: 400; margin-left: 10px;
+    }
+    .eagle-header__right { display: flex; align-items: center; gap: 12px; }
+    .eagle-user { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #374151; }
+    .eagle-avatar {
+      width: 28px; height: 28px; border-radius: 50%;
+      background: linear-gradient(135deg, #1e6fff, #00b4a6);
+      color: #fff; font-size: 12px; font-weight: 600;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .eagle-content { flex: 1; overflow-y: auto; padding: 18px 22px 28px; }
+
+    .el-tag {
+      display: inline-flex; align-items: center;
+      height: 22px; padding: 0 8px; border-radius: 4px;
+      font-size: 12px; line-height: 1; white-space: nowrap;
+    }
+    .el-tag--warning { background: #fff7ed; color: #b45309; border: 1px solid #fde68a; }
+    .el-tag--info { background: #f4f4f5; color: #909399; border: 1px solid #e9e9eb; }
+    .el-tag--success { background: #f0f9eb; color: #67c23a; border: 1px solid #e1f3d8; }
+    .el-tag--plain.el-tag--warning { background: #fff; color: #e6a23c; border-color: #f3d19e; }
+    .el-tag--plain.el-tag--info { background: #fff; color: #909399; border-color: #d3d4d6; }
+
+    .filter-bar {
+      background: #fff; border: 1px solid var(--eagle-border);
+      border-radius: var(--eagle-radius); box-shadow: var(--eagle-shadow);
+      padding: 14px 18px; margin-bottom: 14px;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 16px;
+      font-size: 13px; color: var(--eagle-text-2);
+    }
+    .filter-bar b { color: var(--eagle-text); font-weight: 500; }
+    .metric-grid {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 14px;
+    }
+    .metric-card {
+      position: relative; background: #fff; border: 1px solid var(--eagle-border);
+      border-radius: var(--eagle-radius); padding: 16px 18px;
+      box-shadow: var(--eagle-shadow); overflow: hidden;
+    }
+    .metric-card::after {
+      content: ''; position: absolute; right: -18px; top: -18px;
+      width: 74px; height: 74px; border-radius: 50%;
+      background: var(--metric-color, rgba(30,111,255,0.08));
+    }
+    .metric-card__label { font-size: 12.5px; color: var(--eagle-text-2); margin-bottom: 8px; position: relative; z-index: 1; }
+    .metric-card__value {
+      font-size: 26px; font-weight: 700; line-height: 1.15; letter-spacing: -0.5px; position: relative; z-index: 1;
+    }
+    .metric-card__value small { font-size: 13px; font-weight: 500; color: var(--eagle-text-2); margin-left: 3px; }
+    .metric-card__foot { margin-top: 8px; font-size: 12px; color: var(--eagle-text-2); position: relative; z-index: 1; }
+    .eagle-card {
+      background: var(--eagle-card); border: 1px solid var(--eagle-border);
+      border-radius: var(--eagle-radius); box-shadow: var(--eagle-shadow);
+    }
+    .eagle-card__head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 18px; border-bottom: 1px solid var(--eagle-border);
+    }
+    .eagle-card__title { font-size: 14.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .eagle-card__title::before {
+      content: ''; width: 3px; height: 14px; border-radius: 2px; background: var(--eagle-primary);
+    }
+    .eagle-card__body { padding: 16px 18px; }
+    .dash-chart-ph {
+      height: 220px; border-radius: 8px;
+      background: linear-gradient(180deg, #f8faff 0%, #f3f6fb 100%);
+      border: 1px dashed #e0e7f2;
+      display: flex; align-items: center; justify-content: center;
+      color: #9ca3af; font-size: 13px;
+    }
+    /* ---------- FAB ---------- */
+    .ai-fab {
+      position: fixed; right: 24px; bottom: 24px; z-index: 2400;
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 10px 18px; border: 1px solid #e6eaf2; border-radius: 999px;
+      background: #fff; color: #1f2937; font-size: 13px;
+      box-shadow: 0 8px 20px rgba(31,41,55,0.12);
+    }
+    .ai-fab:hover { border-color: #1e6fff; color: #1e6fff; }
+    .ai-fab__dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: linear-gradient(135deg, #1e6fff, #00b4a6);
+    }
+    body.is-open .ai-fab { display: none; }
+
+    /* ---------- 遮罩与居中窗口 ---------- */
+    .ai-overlay {
+      display: none; position: fixed; inset: 0; z-index: 2500;
+      background: rgba(10, 29, 56, 0.46);
+      align-items: center; justify-content: center;
+      padding: 24px;
+    }
+    body.is-open .ai-overlay { display: flex; }
+    .ai-dialog {
+      width: 80vw; max-width: 1200px; height: 80vh;
+      background: #fff; border-radius: 12px;
+      border: 1px solid #e6eaf2;
+      box-shadow: 0 16px 40px rgba(31,41,55,0.22);
+      display: flex; overflow: hidden; position: relative;
+    }
+
+    /* 左侧历史 */
+    .ai-hist {
+      width: 240px; flex-shrink: 0;
+      border-right: 1px solid #eef2f8;
+      background: #fbfcfe;
+      display: flex; flex-direction: column;
+    }
+    .ai-hist__top { padding: 14px 12px 10px; }
+    .btn-new {
+      width: 100%; height: 34px; border-radius: 8px;
+      border: 1px solid #dce8ff; background: #f2f7ff; color: #1e6fff;
+      font-size: 13px; font-weight: 600;
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    .btn-new:hover { background: #e8f1ff; }
+    .ai-hist__list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
+    .ai-hist__group {
+      font-size: 11px; color: #9ca3af; letter-spacing: 0.6px;
+      padding: 10px 8px 6px;
+    }
+    .hist-item {
+      position: relative; width: 100%; text-align: left;
+      border: 1px solid transparent; background: transparent;
+      border-radius: 8px; padding: 8px 28px 8px 10px; margin-bottom: 4px;
+      color: #1f2937;
+    }
+    .hist-item:hover { background: #fff; border-color: #eef2f8; }
+    .hist-item.is-active {
+      background: #fff; border-color: #c7d8ff;
+      box-shadow: 0 1px 2px rgba(30,111,255,0.08);
+    }
+    .hist-item__q {
+      font-size: 13px; line-height: 1.4;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .hist-item__t { display: block; margin-top: 3px; font-size: 11px; color: #9ca3af; }
+    .hist-item__del {
+      display: none; position: absolute; top: 8px; right: 6px;
+      width: 20px; height: 20px; border: 0; border-radius: 4px;
+      background: transparent; color: #9ca3af; font-size: 14px; line-height: 1;
+      padding: 0;
+    }
+    .hist-item:hover .hist-item__del { display: inline-flex; align-items: center; justify-content: center; }
+    .hist-item__del:hover { color: var(--eagle-bad); background: #fff1f0; }
+    .ai-hist__foot {
+      padding: 10px 12px 12px; border-top: 1px solid #eef2f8;
+    }
+    .link-btn {
+      border: 0; background: none; color: #6b7280; font-size: 12px; padding: 0;
+    }
+    .link-btn:hover { color: var(--eagle-bad); }
+    .link-btn:disabled { color: #cbd5e1; cursor: not-allowed; }
+    .hist-empty { padding: 24px 12px; font-size: 12px; color: #9ca3af; text-align: center; line-height: 1.6; }
+
+    /* 中间对话 */
+    .ai-main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: #fff; }
+    .ai-main__head {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+      padding: 10px 16px; border-bottom: 1px solid #eef2f8; flex-shrink: 0;
+    }
+    .ai-main__title {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      font-size: 15px; font-weight: 600; color: #1f2937;
+    }
+    .ai-main__meta { margin-top: 0; margin-left: 4px; font-size: 12px; font-weight: 400; color: var(--eagle-text-2); }
+    .ai-main__actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .btn-text {
+      border: 0; background: none; color: #6b7280; font-size: 13px;
+      padding: 4px 8px; border-radius: 6px;
+    }
+    .btn-text:hover { background: #f3f6fb; color: #1f2937; }
+    .btn-drawer { display: none; }
+
+    .ai-stream {
+      flex: 1; overflow-y: auto; padding: 14px 18px 18px;
+      background: #fbfcfe;
+    }
+    .msg { max-width: 100%; margin-bottom: 12px; }
+    .msg--user { display: flex; justify-content: flex-end; }
+    .msg--user > div {
+      max-width: 80%;
+      display: flex; flex-direction: column; align-items: flex-end;
+    }
+    .msg__bubble {
+      max-width: 100%;
+      background: #1e6fff; color: #fff;
+      border-radius: 12px 12px 4px 12px;
+      padding: 8px 14px; font-size: 13.5px; line-height: 1.55;
+    }
+    .msg__time { margin-top: 4px; font-size: 11px; color: #9ca3af; text-align: right; }
+    .msg--ai { display: flex; gap: 10px; align-items: flex-start; }
+    .msg__avatar {
+      flex-shrink: 0; width: 28px; height: 28px; border-radius: 8px; margin-top: 2px;
+      background: linear-gradient(135deg, #1e6fff, #00b4a6);
+      color: #fff; font-size: 12px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .msg__card {
+      flex: 1; min-width: 0;
+      background: #fff; border: 1px solid #eef2f8; border-radius: 12px;
+      padding: 12px 16px 12px;
+      box-shadow: var(--eagle-shadow);
+    }
+    .msg__tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .sec { margin-top: 8px; }
+    .sec:first-of-type { margin-top: 0; }
+    .sec__label {
+      font-size: 12px; font-weight: 700; color: #1e6fff;
+      letter-spacing: 0.4px; margin-bottom: 6px;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .sec__label::before {
+      content: ''; width: 3px; height: 12px; border-radius: 2px; background: var(--eagle-primary);
+    }
+    .sec__body { font-size: 13px; line-height: 1.65; color: #374151; }
+    .sec__body p { margin: 0; }
+    .sec__body ol, .sec__body ul { margin: 0; padding-left: 18px; }
+    .sec__body li + li { margin-top: 4px; }
+    .risk {
+      display: inline-flex; align-items: center; gap: 2px;
+      margin-left: 6px; padding: 1px 8px; border-radius: 16px;
+      font-size: 12px; font-weight: 700; vertical-align: 1px;
+    }
+    .risk--high { background: #fff1f0; color: #cf1322; border: 1px solid #ffccc7; }
+    .risk--mid { background: #fff7ed; color: #b45309; border: 1px solid #fed7aa; }
+    .risk--low { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+    .footnote {
+      margin-top: 8px; padding-top: 8px; border-top: 1px dashed #eef2f8;
+      font-size: 11px; color: #9ca3af; line-height: 1.55;
+    }
+
+    /* 数据回显 */
+    .echo { margin-top: 10px; padding-top: 10px; border-top: 1px solid #eef2f8; }
+    .echo__title {
+      font-size: 12px; font-weight: 700; color: #1f2937; margin-bottom: 8px;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .echo-metrics {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px;
+    }
+    .echo-card {
+      position: relative; overflow: hidden;
+      background: #f8faff; border: 1px solid #eef2f8; border-radius: 8px;
+      padding: 8px 10px 8px;
+    }
+    .echo-card__label { font-size: 11px; color: #6b7280; }
+    .echo-card__value { font-size: 18px; font-weight: 700; letter-spacing: -0.3px; margin-top: 2px; line-height: 1.2; }
+    .echo-card__value small { font-size: 11px; font-weight: 500; color: #6b7280; margin-left: 1px; }
+    .echo-card__delta { margin-top: 4px; font-size: 11px; color: #6b7280; }
+    .delta-up { color: var(--eagle-good); font-weight: 600; }
+    .delta-down { color: var(--eagle-bad); font-weight: 600; }
+    .sample-flag {
+      display: inline-block; margin-left: 4px; padding: 0 5px;
+      border-radius: 3px; background: #fff7ed; color: #b45309;
+      border: 1px solid #fed7aa; font-size: 10px; font-weight: 600; line-height: 16px;
+      vertical-align: 1px;
+    }
+    .echo-charts {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px;
+    }
+    .mini-chart {
+      background: #fafbfe; border: 1px solid #f0f3f9; border-radius: 8px; padding: 8px 8px 4px;
+    }
+    .mini-chart__h {
+      font-size: 11px; color: #6b7280; padding: 0 4px 2px;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .mini-chart__box { height: 140px; }
+    .quotes { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+    .quote {
+      font-size: 12px; line-height: 1.55; color: #4b5563;
+      background: #fafbfe; border: 1px solid #f0f3f9; border-radius: 8px; padding: 8px 10px;
+    }
+    .quote__meta { color: #9ca3af; font-size: 11px; margin-bottom: 3px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .tag-chip {
+      display: inline-block; padding: 1px 8px; border-radius: 4px; font-size: 11px;
+      background: #eef2fb; color: #35508a; border: 1px solid #dde6f7;
+    }
+    .source {
+      border: 1px solid #f0f3f9; border-radius: 8px; background: #fafbfe; margin-bottom: 10px;
+    }
+    .source summary {
+      cursor: pointer; list-style: none; padding: 8px 10px; font-size: 12px; color: #6b7280;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .source summary::-webkit-details-marker { display: none; }
+    .source summary::after { content: '展开'; font-size: 11px; color: #9ca3af; }
+    .source[open] summary::after { content: '收起'; }
+    .source__body { padding: 0 10px 10px; }
+    .source__row {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px; color: #374151; background: #fff;
+      border: 1px solid #eef2f8; border-radius: 6px; padding: 6px 8px; margin-top: 6px;
+    }
+    .echo-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      height: 28px; padding: 0 12px; border-radius: 4px; font-size: 12px;
+      border: 1px solid #dcdfe6; background: #fff; color: #374151;
+    }
+    .btn:hover { color: #1e6fff; border-color: #b3d0ff; background: #f7faff; }
+    .btn--primary {
+      background: #fff; color: #1e6fff; border-color: #b3d0ff;
+    }
+    .btn--primary:hover { background: #1e6fff; color: #fff; border-color: #1e6fff; }
+    .btn--solid {
+      background: #1e6fff; color: #fff; border-color: #1e6fff;
+    }
+    .btn--solid:hover { background: #1558d6; border-color: #1558d6; }
+
+    .empty-chat {
+      max-width: 520px; margin: 40px auto 0; text-align: center; color: #6b7280;
+    }
+    .empty-chat h3 { margin: 0 0 8px; font-size: 15px; color: #1f2937; font-weight: 600; }
+    .empty-chat p { margin: 0; font-size: 13px; line-height: 1.7; }
+
+    /* 底部输入 */
+    .ai-foot {
+      flex-shrink: 0; border-top: 1px solid #eef2f8; padding: 8px 16px 10px; background: #fff;
+    }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+    .chip {
+      font-size: 12px; color: #1e6fff; background: #f2f7ff;
+      border: 1px solid #dce8ff; border-radius: 999px; padding: 3px 10px;
+    }
+    .chip:hover { background: #e8f1ff; }
+    .composer { display: flex; align-items: flex-end; gap: 8px; }
+    .composer textarea {
+      flex: 1; height: 38px; resize: none; border: 1px solid #e6e9f0;
+      border-radius: 8px; padding: 8px 10px; font-size: 13px; color: #1f2937;
+      outline: none; background: #fff;
+    }
+    .composer textarea:focus { border-color: #1e6fff; box-shadow: 0 0 0 3px rgba(30,111,255,0.12); }
+    .composer textarea::placeholder { color: #9ca3af; }
+    .ai-foot__hint { margin-top: 4px; font-size: 11px; color: #9ca3af; }
+
+    /* toast */
+    .toast {
+      position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(16px);
+      z-index: 2800; background: rgba(10,29,56,0.92); color: #fff;
+      font-size: 13px; padding: 8px 16px; border-radius: 8px;
+      opacity: 0; pointer-events: none; transition: all 0.2s ease;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    .hist-backdrop { display: none; }
+
+    @media (max-width: 1100px) {
+      .echo-metrics, .echo-charts { grid-template-columns: 1fr 1fr; }
+      .metric-grid { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 900px) {
+      .eagle-sidebar { display: none; }
+      .ai-dialog { width: 100vw; height: 100vh; max-width: none; border-radius: 0; }
+      .ai-hist {
+        position: absolute; left: 0; top: 0; bottom: 0; z-index: 3;
+        transform: translateX(-100%); transition: transform 0.2s ease;
+        box-shadow: 8px 0 24px rgba(16,24,40,0.12);
+      }
+      .ai-dialog.is-drawer .ai-hist { transform: translateX(0); }
+      .btn-drawer { display: inline-flex; }
+      .hist-backdrop {
+        display: none; position: absolute; inset: 0; z-index: 2; background: rgba(10,29,56,0.28);
+      }
+      .ai-dialog.is-drawer .hist-backdrop { display: block; }
+      .echo-metrics { grid-template-columns: 1fr 1fr; }
+      .echo-charts { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 640px) {
+      .echo-metrics { grid-template-columns: 1fr; }
+      .msg__bubble { max-width: 88%; }
+    }
+  </style>
+</head>
+<body class="is-open">
+  <div class="eagle-layout" aria-hidden="true">
+    <aside class="eagle-sidebar">
+      <div class="eagle-logo">
+        <div class="eagle-logo__mark">妆</div>
+        <div class="eagle-logo__text">
+          <b>美妆舆情监控</b>
+          <span>Beauty Opinion Monitor</span>
+        </div>
+      </div>
+      <nav class="eagle-menu">
+        <div class="eagle-menu__group">业务监测</div>
+        <a class="eagle-menu__item is-active" href="javascript:void(0)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 14a1 1 0 0 1-.78-1.63l7.11-8.88a1.2 1.2 0 0 1 1.86 0l7.1 8.88A1 1 0 0 1 18.49 14H4z"/><path d="M6 14v5a1 1 0 0 0 1 1h3v-4h4v4h3a1 1 0 0 0 1-1v-5"/></svg>
+          <span>数据看板</span>
+        </a>
+        <a class="eagle-menu__item" href="javascript:void(0)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19h16M5 16l4.5-6 3.5 3.5L19 7"/><path d="M15 7h4v4"/></svg>
+          <span>分析</span>
+        </a>
+        <a class="eagle-menu__item" href="javascript:void(0)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+          <span>评论检索</span>
+        </a>
+        <a class="eagle-menu__item" href="javascript:void(0)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 7 3 9H3c0-2 3-2 3-9"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
+          <span>预警</span>
+        </a>
+        <div class="eagle-menu__group">AI 洞察</div>
+        <a class="eagle-menu__item" href="javascript:void(0)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l1.2 5.2L18 9l-4.8 1.8L12 16l-1.2-5.2L6 9l4.8-.8L12 3z"/><path d="M18 14l.6 2.4L21 17l-2.4.6L18 20l-.6-2.4L15 17l2.4-.6L18 14z"/></svg>
+          <span>AI洞察</span>
+        </a>
+        <div class="eagle-menu__group">基础配置</div>
+        <a class="eagle-menu__item" href="javascript:void(0)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9c.3.7 1 1.1 1.7 1.2H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          <span>管理</span>
+        </a>
+      </nav>
+    </aside>
+    <div class="eagle-main">
+      <header class="eagle-header">
+        <div class="eagle-header__title">
+          美妆舆情看板
+          <small>评论量、情感与主要问题</small>
+        </div>
+        <div class="eagle-header__right">
+          <span class="el-tag el-tag--plain el-tag--warning">美妆模拟数据</span>
+          <span class="el-tag el-tag--plain el-tag--info">2026-10-13 至 2026-11-12</span>
+          <div class="eagle-user">
+            <span class="eagle-avatar">演</span>
+            演示操作
+          </div>
+        </div>
+      </header>
+      <main class="eagle-content">
+        <div class="filter-bar">
+          <span>统计周期 <b>按周</b></span>
+          <span>日期 <b>2026-10-13 至 2026-11-12</b></span>
+          <span>商品 / 渠道：未筛选（模拟看板背景，仅供对照布局）</span>
+        </div>
+        <div class="metric-grid">
+          <div class="metric-card" style="--metric-color: rgba(30,111,255,0.12)">
+            <div class="metric-card__label">评论量</div>
+            <div class="metric-card__value">—<small>条</small></div>
+            <div class="metric-card__foot">背景占位，非本次助手依据</div>
+          </div>
+          <div class="metric-card" style="--metric-color: rgba(239,68,68,0.10)">
+            <div class="metric-card__label">评价构成</div>
+            <div class="metric-card__value">—</div>
+            <div class="metric-card__foot">好评 / 中评 / 差评</div>
+          </div>
+          <div class="metric-card" style="--metric-color: rgba(0,180,166,0.12)">
+            <div class="metric-card__label">情感指数 PSI</div>
+            <div class="metric-card__value">—<small>%</small></div>
+            <div class="metric-card__foot">不含中评</div>
+          </div>
+          <div class="metric-card" style="--metric-color: rgba(245,158,11,0.16)">
+            <div class="metric-card__label">待处理预警</div>
+            <div class="metric-card__value">—<small>条</small></div>
+            <div class="metric-card__foot">只统计待处理（NEW）</div>
+          </div>
+        </div>
+        <div class="eagle-card">
+          <div class="eagle-card__head"><div class="eagle-card__title">情感趋势</div></div>
+          <div class="eagle-card__body"><div class="dash-chart-ph">模拟看板背景（图表占位）</div></div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <button class="ai-fab" id="fab" type="button" aria-label="打开分析助手">
+    <span class="ai-fab__dot"></span>分析助手
+  </button>
+
+  <div class="ai-overlay" id="overlay" role="presentation">
+    <div class="ai-dialog" id="dialog" role="dialog" aria-modal="true" aria-label="分析助手">
+      <div class="hist-backdrop" id="histBackdrop"></div>
+      <aside class="ai-hist" id="histPane">
+        <div class="ai-hist__top">
+          <button class="btn-new" id="btnNew" type="button">＋ 新对话</button>
+        </div>
+        <div class="ai-hist__list" id="histList"></div>
+        <div class="ai-hist__foot">
+          <button class="link-btn" id="btnClear" type="button">清空历史</button>
+        </div>
+      </aside>
+      <section class="ai-main">
+        <header class="ai-main__head">
+          <div>
+            <div class="ai-main__title">
+              <button class="btn-text btn-drawer" id="btnDrawer" type="button">☰ 历史</button>
+              分析助手
+              <span class="el-tag el-tag--plain el-tag--warning">模拟数据 / AI 生成</span>
+              <span class="el-tag el-tag--plain el-tag--info">静态预览</span>
+              <span class="ai-main__meta">统计日期 2026-11-12 · 模拟数据</span>
+            </div>
+          </div>
+          <div class="ai-main__actions">
+            <button class="btn-text" id="btnClose" type="button">收起</button>
+          </div>
+        </header>
+        <div class="ai-stream" id="stream"></div>
+        <footer class="ai-foot">
+          <div class="chips" id="chips">
+            <button class="chip" type="button" data-q="今天什么商品问题比较严重">今天什么商品问题比较严重</button>
+            <button class="chip" type="button" data-q="精华A今天怎么样">精华A今天怎么样</button>
+            <button class="chip" type="button" data-q="口红差评主要在抱怨什么">口红差评主要在抱怨什么</button>
+          </div>
+          <div class="composer">
+            <textarea id="input" maxlength="120" placeholder="例如：今天什么商品问题比较严重"></textarea>
+            <button class="btn btn--solid" id="btnSend" type="button">发送</button>
+          </div>
+          <div class="ai-foot__hint">Enter 发送，Shift+Enter 换行。本页为静态预览，发送不会请求接口。</div>
+        </footer>
+      </section>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+
+  <script>
+    const SCAN_DATE = "2026-11-12";
+
+    const INITIAL_HISTORY = [
+      { id: "rank", group: "today", title: "今天什么商品问题比较严重", time: "今天 20:28" },
+      { id: "sku", group: "yesterday", title: "精华A今天怎么样", time: "昨天 21:04" },
+      { id: "lipstick", group: "earlier", title: "口红差评主要在抱怨什么", time: "11-11 14:22" }
+    ];
+
+    const GROUP_LABEL = { today: "今天", yesterday: "昨天", earlier: "更早" };
+
+    const state = {
+      open: true,
+      activeId: "rank",
+      history: INITIAL_HISTORY.map((x) => ({ ...x })),
+      drawer: false
+    };
+
+    let barChart = null;
+    let lineChart = null;
+
+    const $ = (id) => document.getElementById(id);
+
+    function toast(msg) {
+      const el = $("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => el.classList.remove("show"), 2200);
+    }
+
+    function openAssistant() {
+      state.open = true;
+      document.body.classList.add("is-open");
+      requestAnimationFrame(() => { renderCharts(); $("input").focus(); });
+    }
+
+    function closeAssistant() {
+      state.open = false;
+      state.drawer = false;
+      $("dialog").classList.remove("is-drawer");
+      document.body.classList.remove("is-open");
+    }
+
+    function toggleDrawer(force) {
+      state.drawer = typeof force === "boolean" ? force : !state.drawer;
+      $("dialog").classList.toggle("is-drawer", state.drawer);
+    }
+
+    function renderHistory() {
+      const box = $("histList");
+      if (!state.history.length) {
+        box.innerHTML = '<div class="hist-empty">暂无历史。点「新对话」或下方快捷问题开始。</div>';
+        $("btnClear").disabled = true;
+        return;
+      }
+      $("btnClear").disabled = false;
+      const groups = ["today", "yesterday", "earlier"];
+      let html = "";
+      groups.forEach((g) => {
+        const items = state.history.filter((h) => h.group === g);
+        if (!items.length) return;
+        html += '<div class="ai-hist__group">' + GROUP_LABEL[g] + "</div>";
+        items.forEach((h) => {
+          const active = h.id === state.activeId ? " is-active" : "";
+          html +=
+            '<button class="hist-item' + active + '" type="button" data-id="' + h.id + '">' +
+              '<span class="hist-item__q">' + escapeHtml(h.title) + "</span>" +
+              '<span class="hist-item__t">' + escapeHtml(h.time) + "</span>" +
+              '<span class="hist-item__del" data-del="' + h.id + '" title="删除" aria-label="删除">×</span>' +
+            "</button>";
+        });
+      });
+      box.innerHTML = html;
+    }
+
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function renderStream() {
+      const el = $("stream");
+      if (!state.activeId) {
+        el.innerHTML =
+          '<div class="empty-chat">' +
+            "<h3>从一条问题开始</h3>" +
+            "<p>我可以按统计日期查看商品排名、单品状态和差评原因。数字来自统计接口，AI 只写说明。</p>" +
+          "</div>";
+        disposeCharts();
+        return;
+      }
+      const views = {
+        rank: renderRankThread,
+        sku: renderSkuThread,
+        lipstick: renderLipstickThread,
+        preview: renderPreviewThread
+      };
+      const fn = views[state.activeId] || renderPreviewThread;
+      el.innerHTML = fn();
+      requestAnimationFrame(() => {
+        renderCharts();
+        // 默认停留在问答顶部，便于看到结论结构；发送自定义问题后再滚到底
+        el.scrollTop = (fn === renderPreviewThread) ? el.scrollHeight : 0;
+      });
+    }
+
+    function tags(arr) {
+      return '<div class="msg__tags">' + arr.join("") + "</div>";
+    }
+    function tag(text, type) {
+      return '<span class="el-tag el-tag--plain el-tag--' + type + '">' + text + "</span>";
+    }
+    function userMsg(text, time) {
+      return (
+        '<div class="msg msg--user"><div>' +
+          '<div class="msg__bubble">' + escapeHtml(text) + "</div>" +
+          '<div class="msg__time">' + escapeHtml(time) + "</div>" +
+        "</div></div>"
+      );
+    }
+    function aiWrap(inner) {
+      return (
+        '<div class="msg msg--ai">' +
+          '<div class="msg__avatar">助</div>' +
+          '<div class="msg__card">' + inner + "</div>" +
+        "</div>"
+      );
+    }
+    function footnote() {
+      return (
+        '<div class="footnote">口径：统计日期 ' + SCAN_DATE +
+        "，模拟数据。PSI = (好评 − 差评) / (好评 + 差评) × 100，不含中评。</div>"
+      );
+    }
+    function actions() {
+      return (
+        '<div class="echo-actions">' +
+          '<button class="btn btn--primary" type="button" data-jump="dashboard">去看板查看</button>' +
+          '<button class="btn" type="button" data-jump="search">去评论检索</button>' +
+        "</div>"
+      );
+    }
+
+    function renderRankThread() {
+      return (
+        userMsg("今天什么商品问题比较严重", "今天 20:28") +
+        aiWrap(
+          tags([tag("工具调用", "success"), tag("商品排名", "info")]) +
+          '<div class="sec"><div class="sec__label">结论</div><div class="sec__body">' +
+            "<p>2026-11-12，问题最集中的商品是精华A：当日差评率 60%（18 / 30），PSI 为 −33.33，已进入明显负向区间。" +
+            '<span class="risk risk--high">风险等级 高</span></p>' +
+          "</div></div>" +
+          '<div class="sec"><div class="sec__label">依据</div><div class="sec__body"><ol>' +
+            "<li>精华A 当日共 30 条评论，其中差评 18、好评 9、中评 3，差评率 60%。</li>" +
+            "<li>按口径计算，PSI = (9 − 18) / (9 + 18) × 100 ≈ −33.33，不含中评。</li>" +
+            "<li>按差评率排序，精华A 高于当日其余对比商品。其余两款的差评率为<span class=\"sample-flag\">示例</span>数据，见下方条形图，不能当作真实排名。</li>" +
+          "</ol></div></div>" +
+          '<div class="sec"><div class="sec__label">原因分析</div><div class="sec__body">' +
+            "<p>精华A 差评主要集中在「刺激过敏」「效果不明显」。下方摘录为<span class=\"sample-flag\">示例</span>文案，正式环境将换成当日真实差评。</p>" +
+          "</div></div>" +
+          '<div class="sec"><div class="sec__label">建议动作</div><div class="sec__body"><ul>' +
+            "<li><b>品类运营</b>（优先级：高）：当天核查精华A 刺激类与效果类差评，对照宣传口径与配方说明是否一致。</li>" +
+            "<li><b>客服</b>（优先级：高）：对敏感肌、刺激投诉先行安抚，并记录可复核的使用情况。</li>" +
+          "</ul></div></div>" +
+          footnote() +
+          renderRankEcho()
+        )
+      );
+    }
+
+    function renderRankEcho() {
+      return (
+        '<div class="echo">' +
+          '<div class="echo__title">数据回显 · 对象 精华A · ' + SCAN_DATE + "</div>" +
+          '<div class="echo-metrics">' +
+            metric("评论数", "30", "条", "较上日 +6 条", "down", false) +
+            metric("差评数", "18", "条", "较上日 +5 条", "down", false) +
+            metric("差评率", "60", "%", "较上日 +8.0 个百分点", "down", false) +
+            metric("PSI", "−33.33", "", "较上日 −12.0 个百分点", "down", false) +
+          "</div>" +
+          '<div class="echo-charts">' +
+            '<div class="mini-chart"><div class="mini-chart__h"><span>问题商品 Top3（按差评率）</span><span class="sample-flag">部分为示例</span></div><div class="mini-chart__box" id="chartBar"></div></div>' +
+            '<div class="mini-chart"><div class="mini-chart__h"><span>精华A 近 7 天差评率</span><span class="sample-flag">前 6 天为示例</span></div><div class="mini-chart__box" id="chartLine"></div></div>' +
+          "</div>" +
+          '<div class="quotes">' +
+            quote("精华A", SCAN_DATE, "刺激过敏", "用完第二天脸又红又刺痛，敏感肌真的要慎入。") +
+            quote("精华A", SCAN_DATE, "效果不明显", "用了两周，毛孔和细纹没什么变化，感觉不如宣传说的那样。") +
+            quote("精华A", SCAN_DATE, "包装物流", "收到时瓶子漏了，精华洒了一半，联系售后才补发。") +
+          "</div>" +
+          '<details class="source"><summary>数据来源</summary><div class="source__body">' +
+            '<div class="source__row">get_sku_ranking(date=2026-11-12, by=badRate)</div>' +
+            '<div class="source__row">get_sku_status(sku=精华A, date=2026-11-12)</div>' +
+            '<div class="source__row">get_negative_reasons(sku=精华A, date=2026-11-12)</div>' +
+            '<p style="margin:8px 0 0;font-size:11px;color:#9ca3af;line-height:1.6">指标卡中的 30 / 18 / 60% / −33.33 来自精华A 当日真实统计；环比、其余商品差评率、近 7 天前 6 个点以及差评摘录均标为示例。</p>' +
+          "</div></details>" +
+          actions() +
+        "</div>"
+      );
+    }
+
+    function metric(label, value, unit, delta, dir, realDelta) {
+      const cls = dir === "up" ? "delta-up" : "delta-down";
+      const arrow = dir === "up" ? "↑" : "↓";
+      return (
+        '<div class="echo-card">' +
+          '<div class="echo-card__label">' + label + "</div>" +
+          '<div class="echo-card__value">' + value + (unit ? "<small>" + unit + "</small>" : "") + "</div>" +
+          '<div class="echo-card__delta"><span class="' + cls + '">' + arrow + " " + delta +
+          '</span><span class="sample-flag">示例</span></div>' +
+        "</div>"
+      );
+    }
+
+    function quote(sku, date, tagName, text) {
+      return (
+        '<div class="quote">' +
+          '<div class="quote__meta">' + escapeHtml(sku) + " · " + escapeHtml(date) +
+          ' <span class="tag-chip">' + escapeHtml(tagName) + "</span>" +
+          '<span class="sample-flag">示例</span></div>' +
+          '<div>“' + escapeHtml(text) + "”</div>" +
+        "</div>"
+      );
+    }
+
+    function renderSkuThread() {
+      return (
+        userMsg("精华A今天怎么样", "昨天 21:04") +
+        aiWrap(
+          tags([tag("工具调用", "success"), tag("单品状态", "info")]) +
+          '<div class="sec"><div class="sec__label">结论</div><div class="sec__body">' +
+            "<p>精华A 在 2026-11-12 表现偏弱：差评率 60%，PSI −33.33，需优先关注。" +
+            '<span class="risk risk--high">风险等级 高</span></p>' +
+          "</div></div>" +
+          '<div class="sec"><div class="sec__label">依据</div><div class="sec__body">' +
+            "<p>当日共 30 条评论，差评 18、好评 9、中评 3。PSI = (9 − 18) / (9 + 18) × 100 ≈ −33.33，不含中评。</p>" +
+          "</div></div>" +
+          '<div class="sec"><div class="sec__label">原因分析</div><div class="sec__body">' +
+            "<p>差评主要集中在刺激过敏、效果不明显（标签分布为<span class=\"sample-flag\">示例</span>）。</p>" +
+          "</div></div>" +
+          '<div class="sec"><div class="sec__label">建议动作</div><div class="sec__body">' +
+            "<p><b>品类运营</b>（优先级：高）先核对刺激类原声；<b>客服</b>同步跟进敏感肌投诉。</p>" +
+          "</div></div>" +
+          footnote() +
+          '<div class="echo">' +
+            '<div class="echo__title">数据回显 · 对象 精华A · ' + SCAN_DATE + "</div>" +
+            '<div class="echo-metrics">' +
+              metric("评论数", "30", "条", "较上日 +6 条", "down") +
+              metric("差评数", "18", "条", "较上日 +5 条", "down") +
+              metric("差评率", "60", "%", "较上日 +8.0 个百分点", "down") +
+              metric("PSI", "−33.33", "", "较上日 −12.0 个百分点", "down") +
+            "</div>" +
+            '<details class="source"><summary>数据来源</summary><div class="source__body">' +
+              '<div class="source__row">get_sku_status(sku=精华A, date=2026-11-12)</div>' +
+              '<div class="source__row">get_negative_reasons(sku=精华A, date=2026-11-12)</div>' +
+            "</div></details>" +
+            actions() +
+          "</div>"
+        )
+      );
+    }
+
+    function renderLipstickThread() {
+      return (
+        userMsg("口红差评主要在抱怨什么", "11-11 14:22") +
+        aiWrap(
+          tags([tag("工具调用", "success"), tag("差评原因", "info")]) +
+          '<div class="sec"><div class="sec__label">结论</div><div class="sec__body">' +
+            "<p>按示例数据，口红差评主要集中在「掉色」和「气味」。本条问答的数量与摘录全部为示例，站点暂未提供该商品的真实当日统计，不能据此下业务结论。" +
+            '<span class="risk risk--mid">风险等级 中</span><span class="sample-flag">示例</span></p>' +
+          "</div></div>" +
+          '<div class="sec"><div class="sec__label">依据</div><div class="sec__body"><ol>' +
+            "<li>假设当日评论 24 条、差评 10 条，差评率 41.7%。<span class=\"sample-flag\">示例</span></li>" +
+            "<li>差评标签中，「掉色」约 6 条、「气味」约 3 条。数量为<span class=\"sample-flag\">示例</span>。</li>" +
+          "</ol></div></div>" +
+          '<div class="sec"><div class="sec__label">原因分析</div><div class="sec__body">' +
+            "<p>抱怨点以持妆和气味为主，包装物流较少。分析基于示例摘录，正式环境将替换为检索结果。</p>" +
+          "</div></div>" +
+          '<div class="sec"><div class="sec__label">建议动作</div><div class="sec__body">' +
+            "<p><b>品类运营</b>（优先级：中）核对持妆宣传是否过度；<b>质检</b>抽样气味批次。动作建议仅作版式演示。</p>" +
+          "</div></div>" +
+          '<div class="footnote">口径：统计日期 2026-11-11（历史示例），模拟数据。本条全部数字均为示例，PSI 口径同上，不含中评。</div>' +
+          '<div class="echo">' +
+            '<div class="echo__title">数据回显 · 对象 口红 · 2026-11-11 <span class="sample-flag">全部为示例</span></div>' +
+            '<div class="quotes">' +
+              quote("口红", "2026-11-11", "掉色", "吃过饭唇釉几乎掉光了，只能反复补涂。") +
+              quote("口红", "2026-11-11", "气味", "甜得发冲，上嘴之后味道更明显。") +
+            "</div>" +
+            '<details class="source"><summary>数据来源</summary><div class="source__body">' +
+              '<div class="source__row">get_negative_reasons(sku=口红, date=2026-11-11)  · 预览占位</div>' +
+              '<div class="source__row">get_sku_status(sku=口红, date=2026-11-11)  · 预览占位</div>' +
+            "</div></details>" +
+            actions() +
+          "</div>"
+        )
+      );
+    }
+
+    function renderPreviewThread() {
+      return (
+        userMsg($("input").value || "（预览发送）", "刚刚") +
+        aiWrap(
+          tags([tag("静态预览", "warning")]) +
+          '<div class="sec"><div class="sec__label">说明</div><div class="sec__body">' +
+            "<p>这是静态预览页，不会调用 Java 或模型接口，因此无法对自定义问题取数作答。请点左侧历史或底部快捷问题，查看已经排好的示例对话与数据回显。</p>" +
+          "</div></div>"
+        )
+      );
+    }
+
+    function disposeCharts() {
+      if (barChart) { barChart.dispose(); barChart = null; }
+      if (lineChart) { lineChart.dispose(); lineChart = null; }
+    }
+
+    function renderCharts() {
+      disposeCharts();
+      if (state.activeId !== "rank" || typeof echarts === "undefined") {
+        const bar = $("chartBar");
+        const line = $("chartLine");
+        if (bar && typeof echarts === "undefined") {
+          bar.innerHTML = '<div style="height:100%;display:flex;align-items:center;justify-content:center;color:#9ca3af;font-size:12px">图表库未加载，请检查网络后刷新</div>';
+        }
+        if (line && typeof echarts === "undefined") {
+          line.innerHTML = '<div style="height:100%;display:flex;align-items:center;justify-content:center;color:#9ca3af;font-size:12px">图表库未加载</div>';
+        }
+        return;
+      }
+      const barEl = $("chartBar");
+      const lineEl = $("chartLine");
+      if (!barEl || !lineEl) return;
+
+      barChart = echarts.init(barEl);
+      barChart.setOption({
+        grid: { left: 56, right: 48, top: 8, bottom: 8 },
+        xAxis: {
+          type: "value", max: 70, axisLabel: { fontSize: 10, color: "#9ca3af", formatter: "{value}%" },
+          splitLine: { lineStyle: { color: "#eef2f8" } }, axisLine: { show: false }, axisTick: { show: false }
+        },
+        yAxis: {
+          type: "category",
+          data: ["面膜B", "口红", "精华A"],
+          axisLabel: { fontSize: 11, color: "#374151" },
+          axisLine: { show: false }, axisTick: { show: false }
+        },
+        tooltip: {
+          trigger: "axis", axisPointer: { type: "shadow" },
+          formatter: function (p) {
+            const d = p[0];
+            const note = d.name === "精华A" ? "真实统计" : "示例数据";
+            return d.name + " 差评率 " + d.value + "%（" + note + "）";
+          }
+        },
+        series: [{
+          type: "bar", barWidth: 14,
+          data: [
+            { value: 31, name: "面膜B", itemStyle: { color: "#94a3b8" } },
+            { value: 42, name: "口红", itemStyle: { color: "#f59e0b" } },
+            { value: 60, name: "精华A", itemStyle: { color: "#ef4444" } }
+          ],
+          label: {
+            show: true, position: "right", fontSize: 10, color: "#6b7280",
+            formatter: function (p) { return p.name === "精华A" ? "60%" : p.value + "% 示例"; }
+          }
+        }]
+      });
+
+      lineChart = echarts.init(lineEl);
+      const days = ["11-06", "11-07", "11-08", "11-09", "11-10", "11-11", "11-12"];
+      const vals = [28, 32, 35, 40, 38, 45, 60];
+      lineChart.setOption({
+        grid: { left: 36, right: 16, top: 12, bottom: 24 },
+        xAxis: {
+          type: "category", data: days, boundaryGap: false,
+          axisLabel: { fontSize: 10, color: "#9ca3af" },
+          axisLine: { lineStyle: { color: "#e6e9f0" } }, axisTick: { show: false }
+        },
+        yAxis: {
+          type: "value", min: 0, max: 80,
+          axisLabel: { fontSize: 10, color: "#9ca3af", formatter: "{value}%" },
+          splitLine: { lineStyle: { color: "#eef2f8" } }, axisLine: { show: false }, axisTick: { show: false }
+        },
+        tooltip: {
+          trigger: "axis",
+          formatter: function (p) {
+            const d = p[0];
+            const note = d.dataIndex === 6 ? "真实统计" : "示例数据";
+            return d.axisValue + " 差评率 " + d.value + "%（" + note + "）";
+          }
+        },
+        series: [{
+          type: "line", data: vals, smooth: true, symbol: "circle", symbolSize: 7,
+          lineStyle: { width: 2, color: "#1e6fff" },
+          itemStyle: {
+            color: function (p) { return p.dataIndex === 6 ? "#ef4444" : "#1e6fff"; }
+          },
+          areaStyle: { color: "rgba(30,111,255,0.08)" }
+        }]
+      });
+    }
+
+    function selectConv(id) {
+      state.activeId = id;
+      renderHistory();
+      renderStream();
+      toggleDrawer(false);
+    }
+
+    function deleteHist(id, ev) {
+      if (ev) ev.stopPropagation();
+      state.history = state.history.filter((h) => h.id !== id);
+      if (state.activeId === id) {
+        state.activeId = state.history[0] ? state.history[0].id : "";
+      }
+      renderHistory();
+      renderStream();
+    }
+
+    function newChat() {
+      state.activeId = "";
+      renderHistory();
+      renderStream();
+      toggleDrawer(false);
+      $("input").focus();
+    }
+
+    function clearHistory() {
+      if (!state.history.length) return;
+      if (!window.confirm("清空全部历史记录？此预览不会写入服务器。")) return;
+      state.history = [];
+      state.activeId = "";
+      renderHistory();
+      renderStream();
+    }
+
+    function sendQuestion(text) {
+      const q = (text || $("input").value || "").trim();
+      if (!q) {
+        toast("请先输入问题，或点选快捷问题");
+        return;
+      }
+      const known = {
+        "今天什么商品问题比较严重": "rank",
+        "精华A今天怎么样": "sku",
+        "口红差评主要在抱怨什么": "lipstick"
+      };
+      if (known[q]) {
+        if (!state.history.some((h) => h.id === known[q])) {
+          state.history.unshift({ id: known[q], group: "today", title: q, time: "今天 刚刚" });
+        }
+        $("input").value = "";
+        selectConv(known[q]);
+        return;
+      }
+      $("input").value = q;
+      state.activeId = "preview";
+      renderHistory();
+      renderStream();
+      $("input").value = "";
+    }
+
+    /* 事件 */
+    $("fab").addEventListener("click", openAssistant);
+    $("btnClose").addEventListener("click", closeAssistant);
+    $("overlay").addEventListener("click", (e) => { if (e.target === $("overlay")) closeAssistant(); });
+    $("btnDrawer").addEventListener("click", () => toggleDrawer());
+    $("histBackdrop").addEventListener("click", () => toggleDrawer(false));
+    $("btnNew").addEventListener("click", newChat);
+    $("btnClear").addEventListener("click", clearHistory);
+    $("btnSend").addEventListener("click", () => sendQuestion());
+    $("input").addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        sendQuestion();
+      }
+    });
+    $("chips").addEventListener("click", (e) => {
+      const btn = e.target.closest(".chip");
+      if (btn) sendQuestion(btn.getAttribute("data-q"));
+    });
+    $("histList").addEventListener("click", (e) => {
+      const del = e.target.closest("[data-del]");
+      if (del) {
+        e.preventDefault();
+        deleteHist(del.getAttribute("data-del"), e);
+        return;
+      }
+      const item = e.target.closest(".hist-item");
+      if (item) selectConv(item.getAttribute("data-id"));
+    });
+    $("stream").addEventListener("click", (e) => {
+      const jump = e.target.closest("[data-jump]");
+      if (!jump) return;
+      const map = { dashboard: "看板（带上商品与日期）", search: "评论检索（差评，带上商品与日期）" };
+      toast("预览占位，正式环境将跳转到" + (map[jump.getAttribute("data-jump")] || "对应页面"));
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && state.open) {
+        if (state.drawer) toggleDrawer(false);
+        else closeAssistant();
+      }
+    });
+    window.addEventListener("resize", () => {
+      if (window.innerWidth > 900) toggleDrawer(false);
+      barChart && barChart.resize();
+      lineChart && lineChart.resize();
+    });
+
+    renderHistory();
+    renderStream();
+  </script>
+</body>
+</html>

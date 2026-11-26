@@ -1,0 +1,16 @@
+# 生产/联调 profile：切到 MySQL（与原项目维表库一致）
+spring:
+  datasource:
+    url: jdbc:mysql://localhost:3306/eagle?useUnicode=true&characterEncoding=UTF-8&connectionCollation=utf8mb4_general_ci&serverTimezone=Asia/Shanghai&useSSL=false
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: root
+    password: root
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+  h2:
+    console:
+      enabled: false

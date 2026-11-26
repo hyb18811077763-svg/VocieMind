@@ -1,0 +1,60 @@
+{
+  "schema": "voicemind-nlp-review/v1",
+  "exportedAt": "2026-11-26T10:46:44.722Z",
+  "document": {
+    "docId": "103",
+    "taskId": "1109",
+    "version": 1,
+    "sourceKind": "DEEPSEEK",
+    "sourceLabel": "DeepSeek 复核",
+    "model": "deepseek-chat",
+    "docStatus": "PASSED",
+    "generatedAt": "2026-11-26T09:07:58"
+  },
+  "task": {
+    "sku": "8003",
+    "govVersion": 15,
+    "sourceCommentId": "demo-8003-7",
+    "sourceKind": "PROD",
+    "publishTime": "2026-11-18 20:24:22",
+    "reviewStatus": "PASSED",
+    "tags": "屏幕素质,电池续航,相机画质",
+    "content": "屏幕显示细腻，续航一天没问题，拍照也很清晰。"
+  },
+  "baidu": {
+    "sentiment": "好评",
+    "confidence": 0.999958,
+    "status": "DONE"
+  },
+  "gate": {
+    "reason": "TAG_UNMAPPED",
+    "reasonLabel": "标签无法映射到标签树",
+    "sentiment": "CONFIRMED_POSITIVE",
+    "tag": "TAG_UNCERTAIN",
+    "threshold": 0.75
+  },
+  "review": {
+    "available": true,
+    "maskedContent": "屏幕显示细腻，续航一天没问题，拍照也很清晰。",
+    "triggerReason": "TAG_UNMAPPED",
+    "govVersion": 15,
+    "sourceCommentId": "demo-8003-7",
+    "checkedAt": "2026-11-26T09:07:58.232574",
+    "validated": true,
+    "deepseekDecision": "PASS",
+    "deepseekSentiment": 1,
+    "deepseekTags": [
+      "屏幕素质",
+      "电池续航",
+      "相机画质"
+    ],
+    "deepseekEvidence": [
+      "屏幕显示细腻",
+      "续航一天没问题",
+      "拍照也很清晰"
+    ],
+    "deepseekNote": "评论明确表达对屏幕、续航、拍照的正面评价，情感为好评；初判的显示、拍照标签可映射到允许标签中的屏幕素质、相机画质，续航对应电池续航。"
+  },
+  "humanConclusion": null,
+  "note": "该任务存在后续人工结论（v2），本文件仅对应 v1"
+}

@@ -1,0 +1,1538 @@
+<!DOCTYPE html>
+<html lang="zh-CN" translate="no" class="notranslate">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="google" content="notranslate" />
+  <title>AI 分析师定位静态预览 — 美妆舆情监控</title>
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+  <style>
+    :root {
+      --eagle-navy: #0a1d38;
+      --eagle-navy-2: #123056;
+      --eagle-primary: #1e6fff;
+      --eagle-teal: #00b4a6;
+      --eagle-orange: #ff6a00;
+      --eagle-good: #16a34a;
+      --eagle-mid: #f59e0b;
+      --eagle-bad: #ef4444;
+      --eagle-bg: #f2f4f8;
+      --eagle-card: #ffffff;
+      --eagle-border: #e6e9f0;
+      --eagle-text: #1f2937;
+      --eagle-text-2: #6b7280;
+      --eagle-radius: 10px;
+      --eagle-shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 16px rgba(16, 24, 40, 0.06);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; padding: 0; }
+    body {
+      font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif;
+      background: var(--eagle-bg);
+      color: var(--eagle-text);
+      font-size: 14px;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, textarea, select { font-family: inherit; }
+    button { cursor: pointer; }
+    a { color: inherit; }
+
+    /* ----- 预览场景条 ----- */
+    .preview-bar {
+      position: sticky; top: 0; z-index: 3200;
+      height: 42px; padding: 0 16px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      background: #0a1d38; color: #fff;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    body.is-shot .preview-bar { display: none; }
+    .preview-bar__left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .preview-bar__mark {
+      font-size: 11px; letter-spacing: 0.6px; color: rgba(255,255,255,0.55);
+      white-space: nowrap;
+    }
+    .preview-bar__mark b { color: #fff; font-weight: 600; letter-spacing: 0; font-size: 13px; margin-right: 8px; }
+    .preview-tabs { display: flex; gap: 6px; }
+    .preview-tab {
+      border: 1px solid rgba(255,255,255,0.14);
+      background: rgba(255,255,255,0.06);
+      color: rgba(255,255,255,0.82);
+      border-radius: 999px; padding: 5px 12px; font-size: 12px;
+    }
+    .preview-tab:hover { background: rgba(255,255,255,0.12); color: #fff; }
+    .preview-tab.is-active {
+      background: linear-gradient(90deg, #1e6fff, #00b4a6);
+      border-color: transparent; color: #fff; font-weight: 600;
+    }
+    .preview-bar__hint { font-size: 11px; color: rgba(255,255,255,0.45); white-space: nowrap; }
+
+    .eagle-layout { display: flex; height: 100vh; overflow: hidden; }
+    body:not(.is-shot) .eagle-layout { height: calc(100vh - 42px); }
+
+    .eagle-sidebar {
+      width: 232px; flex-shrink: 0;
+      background: linear-gradient(180deg, var(--eagle-navy) 0%, #0d2440 100%);
+      display: flex; flex-direction: column; color: #fff;
+    }
+    .eagle-logo {
+      height: 60px; display: flex; align-items: center; gap: 10px;
+      padding: 0 18px; border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    .eagle-logo__mark {
+      width: 32px; height: 32px; border-radius: 9px;
+      background: linear-gradient(135deg, var(--eagle-primary), var(--eagle-teal));
+      display: flex; align-items: center; justify-content: center;
+      font-size: 17px; font-weight: 700; letter-spacing: -1px;
+    }
+    .eagle-logo__text b { display: block; font-size: 15px; letter-spacing: 0.5px; line-height: 1.2; }
+    .eagle-logo__text span { font-size: 11px; color: rgba(255,255,255,0.45); }
+    .eagle-menu { flex: 1; overflow-y: auto; padding: 12px 10px 20px; }
+    .eagle-menu__group {
+      font-size: 11px; color: rgba(255,255,255,0.35);
+      padding: 14px 12px 6px; letter-spacing: 1px;
+    }
+    .eagle-menu__item {
+      display: flex; align-items: center; gap: 10px;
+      padding: 10px 12px; margin-bottom: 2px; border-radius: 8px;
+      color: rgba(255,255,255,0.72); font-size: 13.5px;
+      text-decoration: none; transition: all 0.18s ease; border: 0; background: transparent; width: 100%; text-align: left;
+    }
+    .eagle-menu__item:hover { background: rgba(255,255,255,0.07); color: #fff; }
+    .eagle-menu__item.is-active {
+      background: linear-gradient(90deg, rgba(30,111,255,0.95), rgba(0,180,166,0.85));
+      color: #fff; font-weight: 600;
+      box-shadow: 0 4px 12px rgba(30,111,255,0.28);
+    }
+    .eagle-menu__item svg { width: 16px; height: 16px; flex-shrink: 0; }
+    .eagle-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .eagle-header {
+      height: 60px; flex-shrink: 0; background: #fff;
+      border-bottom: 1px solid var(--eagle-border);
+      display: flex; align-items: center; justify-content: space-between; padding: 0 22px;
+    }
+    .eagle-header__title { font-size: 17px; font-weight: 600; }
+    .eagle-header__title small {
+      font-size: 12px; color: var(--eagle-text-2); font-weight: 400; margin-left: 10px;
+    }
+    .eagle-header__right { display: flex; align-items: center; gap: 12px; }
+    .eagle-user { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #374151; }
+    .eagle-avatar {
+      width: 28px; height: 28px; border-radius: 50%;
+      background: linear-gradient(135deg, #1e6fff, #00b4a6);
+      color: #fff; font-size: 12px; font-weight: 600;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .icon-btn {
+      width: 28px; height: 28px; border-radius: 50%;
+      border: 1px solid var(--eagle-border); background: #fff; color: #6b7280;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .eagle-content { flex: 1; overflow-y: auto; padding: 18px 22px 28px; }
+
+    .el-tag {
+      display: inline-flex; align-items: center;
+      height: 22px; padding: 0 8px; border-radius: 4px;
+      font-size: 12px; line-height: 1; white-space: nowrap;
+    }
+    .el-tag--warning { background: #fff7ed; color: #b45309; border: 1px solid #fde68a; }
+    .el-tag--info { background: #f4f4f5; color: #909399; border: 1px solid #e9e9eb; }
+    .el-tag--success { background: #f0f9eb; color: #67c23a; border: 1px solid #e1f3d8; }
+    .el-tag--danger { background: #fef0f0; color: #f56c6c; border: 1px solid #fde2e2; }
+    .el-tag--plain.el-tag--warning { background: #fff; color: #e6a23c; border-color: #f3d19e; }
+    .el-tag--plain.el-tag--info { background: #fff; color: #909399; border-color: #d3d4d6; }
+    .el-tag--plain.el-tag--danger { background: #fff; color: #f56c6c; border-color: #fbc4c4; }
+    .el-tag--plain.el-tag--success { background: #fff; color: #67c23a; border-color: #c2e7b0; }
+
+    .page-note {
+      display: flex; gap: 8px; align-items: flex-start;
+      background: #f7f9fc; border: 1px solid var(--eagle-border);
+      border-radius: var(--eagle-radius); padding: 12px 16px;
+      font-size: 12px; color: var(--eagle-text-2); line-height: 1.7; margin-bottom: 14px;
+    }
+
+    .filter-bar {
+      background: #fff; border: 1px solid var(--eagle-border);
+      border-radius: var(--eagle-radius); box-shadow: var(--eagle-shadow);
+      padding: 14px 18px; margin-bottom: 14px;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+    }
+    .filter-bar__item { display: flex; align-items: center; gap: 8px; }
+    .filter-bar__label { font-size: 13px; color: var(--eagle-text-2); white-space: nowrap; }
+    .fake-select, .fake-date {
+      height: 32px; padding: 0 10px; border: 1px solid #dcdfe6; border-radius: 4px;
+      background: #fff; color: #374151; font-size: 13px;
+      display: inline-flex; align-items: center; min-width: 108px;
+    }
+    .fake-select::after { content: "▾"; margin-left: 8px; color: #c0c4cc; font-size: 10px; }
+    .period-seg { display: inline-flex; border: 1px solid #dcdfe6; border-radius: 4px; overflow: hidden; }
+    .period-seg span {
+      padding: 0 12px; height: 32px; display: inline-flex; align-items: center;
+      font-size: 13px; color: #374151; background: #fff; border-right: 1px solid #dcdfe6;
+    }
+    .period-seg span:last-child { border-right: 0; }
+    .period-seg span.is-on { background: #1e6fff; color: #fff; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+      height: 28px; padding: 0 12px; border-radius: 4px; font-size: 12px;
+      border: 1px solid #dcdfe6; background: #fff; color: #374151;
+    }
+    .btn:hover { color: #1e6fff; border-color: #b3d0ff; background: #f7faff; }
+    .btn--primary { background: #fff; color: #1e6fff; border-color: #b3d0ff; }
+    .btn--primary:hover { background: #1e6fff; color: #fff; border-color: #1e6fff; }
+    .btn--solid { background: #1e6fff; color: #fff; border-color: #1e6fff; height: 32px; padding: 0 14px; font-size: 13px; }
+    .btn--solid:hover { background: #1558d6; border-color: #1558d6; color: #fff; }
+    .btn--ghost { background: #fff; height: 32px; padding: 0 14px; font-size: 13px; }
+    .btn--sm { height: 24px; padding: 0 8px; font-size: 12px; }
+    .btn--link {
+      height: auto; padding: 0; border: 0; background: none; color: #1e6fff; font-size: 13px;
+    }
+    .btn--link:hover { background: none; color: #1558d6; border-color: transparent; }
+
+    .metric-grid {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 14px;
+    }
+    .metric-card {
+      position: relative; display: flex; align-items: flex-start; gap: 14px;
+      background: #fff; border: 1px solid var(--eagle-border);
+      border-radius: var(--eagle-radius); padding: 16px 18px;
+      box-shadow: var(--eagle-shadow); overflow: hidden;
+    }
+    .metric-card::after {
+      content: ''; position: absolute; right: -18px; top: -18px;
+      width: 74px; height: 74px; border-radius: 50%;
+      background: var(--metric-color, rgba(30,111,255,0.08));
+    }
+    .metric-card__icon {
+      flex-shrink: 0; width: 44px; height: 44px; border-radius: 12px;
+      display: flex; align-items: center; justify-content: center;
+      background: var(--metric-color, rgba(30,111,255,0.12));
+      color: var(--eagle-primary); position: relative; z-index: 1;
+    }
+    .metric-card__body { flex: 1; min-width: 0; position: relative; z-index: 1; }
+    .metric-card__label { font-size: 12.5px; color: var(--eagle-text-2); margin-bottom: 8px; }
+    .metric-card__value { font-size: 26px; font-weight: 700; line-height: 1.15; letter-spacing: -0.5px; }
+    .metric-card__value small { font-size: 13px; font-weight: 500; color: var(--eagle-text-2); margin-left: 3px; }
+    .metric-card__foot { margin-top: 8px; font-size: 12px; color: var(--eagle-text-2); line-height: 1.5; }
+    .sentiment-split { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 2px 0; }
+    .sentiment-split__item { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .sentiment-split__item em { font-style: normal; font-size: 22px; font-weight: 700; line-height: 1.15; letter-spacing: -0.4px; }
+    .sentiment-split__item span { font-size: 12px; color: var(--eagle-text-2); }
+    .sentiment-split__item.is-good em { color: #15803d; }
+    .sentiment-split__item.is-mid em { color: #4b5563; }
+    .sentiment-split__item.is-bad em { color: #b42318; }
+
+    .eagle-card {
+      background: var(--eagle-card); border: 1px solid var(--eagle-border);
+      border-radius: var(--eagle-radius); box-shadow: var(--eagle-shadow);
+    }
+    .eagle-card__head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 18px; border-bottom: 1px solid var(--eagle-border); gap: 8px;
+    }
+    .eagle-card__title { font-size: 14.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+    .eagle-card__title::before {
+      content: ''; width: 3px; height: 14px; border-radius: 2px; background: var(--eagle-primary);
+    }
+    .eagle-card__extra { display: flex; align-items: center; gap: 8px; }
+    .eagle-card__body { padding: 16px 18px; }
+    .chart-box { width: 100%; height: 260px; }
+    .chart-note { font-size: 12px; color: #7b8494; margin-top: 8px; line-height: 1.6; }
+    .grid { display: grid; gap: 14px; margin-top: 14px; }
+    .grid-2 { grid-template-columns: 2fr 1fr; }
+    .hot-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .hot-table th {
+      text-align: left; font-weight: 600; color: #4b5563; background: #f7f9fc;
+      padding: 8px 10px; border-bottom: 1px solid #eef2f6;
+    }
+    .hot-table td { padding: 8px 10px; border-bottom: 1px solid #f3f5f8; color: #374151; }
+    .hot-table tr:last-child td { border-bottom: 0; }
+    .hot-table .num { text-align: right; }
+    .switch {
+      display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #6b7280;
+    }
+    .switch i {
+      width: 32px; height: 18px; border-radius: 999px; background: #d1d5db; position: relative; display: inline-block;
+    }
+    .switch i::after {
+      content: ''; position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #fff;
+      top: 2px; left: 2px; box-shadow: 0 1px 2px rgba(0,0,0,0.15);
+    }
+    .alert-copy { margin: 0 0 14px; color: #4b5563; line-height: 1.7; font-size: 14px; }
+    .alert-recent {
+      margin: 0 0 14px; padding: 12px 14px; background: #f8fafc;
+      border-radius: 8px; border: 1px solid #eef2f6;
+    }
+    .alert-recent__label { font-size: 12px; color: #7b8494; margin-bottom: 4px; }
+    .alert-recent__title { font-size: 14px; font-weight: 600; color: #1f2937; }
+    .alert-recent__meta { font-size: 12px; color: #6b7280; margin: 4px 0; }
+    .alert-recent__msg { font-size: 13px; color: #4b5563; line-height: 1.6; }
+    .alert-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+    /* ----- 今日研判卡 ----- */
+    .brief-card {
+      position: relative;
+      background: #fff;
+      border: 1px solid #d7e3f7;
+      border-radius: 12px;
+      box-shadow: 0 1px 2px rgba(16,24,40,0.04), 0 8px 24px rgba(30,111,255,0.06);
+      margin-bottom: 14px;
+      overflow: hidden;
+    }
+    .brief-card::before {
+      content: ''; position: absolute; left: 0; top: 0; right: 0; height: 3px;
+      background: linear-gradient(90deg, var(--eagle-primary), var(--eagle-teal));
+    }
+    .brief-card__head {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+      padding: 16px 18px 0;
+    }
+    .brief-card__title {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      font-size: 16px; font-weight: 700; color: #0a1d38;
+    }
+    .brief-card__title .ai-mark {
+      width: 22px; height: 22px; border-radius: 6px;
+      background: linear-gradient(135deg, #1e6fff, #00b4a6);
+      color: #fff; font-size: 11px; font-weight: 700;
+      display: inline-flex; align-items: center; justify-content: center;
+    }
+    .brief-card__actions { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
+    .brief-lead {
+      margin: 10px 18px 0; padding: 10px 12px;
+      background: #f7f9ff; border: 1px solid #edf2fb; border-radius: 8px;
+      font-size: 13.5px; line-height: 1.7; color: #1f2937;
+    }
+    .brief-lead strong { font-weight: 700; }
+    .brief-sections { padding: 12px 18px 0; display: grid; gap: 12px; }
+    .brief-sec__h {
+      font-size: 12px; font-weight: 700; color: #1f2937; margin-bottom: 8px;
+      display: flex; align-items: center; gap: 6px; letter-spacing: 0.2px;
+    }
+    .brief-sec__h::before {
+      content: ''; width: 3px; height: 12px; border-radius: 2px; background: var(--eagle-primary);
+    }
+    .top3 { display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 8px; }
+    .sku-card {
+      border: 1px solid #eef2f8; border-radius: 8px; padding: 10px 12px; background: #fbfcfe;
+    }
+    .sku-card.is-focus { border-color: #ffccc7; background: #fff8f8; }
+    .sku-card__top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+    .sku-card__name { font-size: 13px; font-weight: 700; color: #1f2937; display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .rank-cell {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 18px; height: 18px; border-radius: 5px; font-weight: 700; font-size: 11px; flex-shrink: 0;
+    }
+    .rank-cell.top1 { background: #ff6a00; color: #fff; }
+    .rank-cell.top2 { background: #f59e0b; color: #fff; }
+    .rank-cell.top3 { background: #1e6fff; color: #fff; }
+    .sku-card__metrics { font-size: 12px; color: #4b5563; display: flex; flex-wrap: wrap; gap: 2px 10px; margin-bottom: 6px; }
+    .sku-card__metrics b { font-weight: 700; color: #1f2937; }
+    .sku-card__reason { font-size: 12px; color: #4b5563; line-height: 1.55; }
+    .risk {
+      display: inline-flex; align-items: center;
+      padding: 1px 8px; border-radius: 16px;
+      font-size: 12px; font-weight: 700; white-space: nowrap;
+    }
+    .risk--high { background: #fff1f0; color: #cf1322; border: 1px solid #ffccc7; }
+    .risk--mid { background: #fff7ed; color: #b45309; border: 1px solid #fed7aa; }
+    .risk--low { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+    .sample-flag {
+      display: inline-block; margin-left: 4px; padding: 0 5px;
+      border-radius: 3px; background: #fff7ed; color: #b45309;
+      border: 1px solid #fed7aa; font-size: 10px; font-weight: 600; line-height: 16px;
+      vertical-align: 1px;
+    }
+
+    .act-layers { display: grid; grid-template-columns: 1fr 1fr 0.9fr; gap: 8px; }
+    .act-col { border: 1px solid #eef2f8; border-radius: 8px; padding: 8px 10px; background: #fff; }
+    .act-col__h { font-size: 12px; font-weight: 700; color: #1e6fff; margin-bottom: 6px; }
+    .act-col__h span { font-weight: 500; color: #9ca3af; margin-left: 4px; }
+    .act-item { font-size: 12px; line-height: 1.55; color: #374151; padding: 5px 0; border-top: 1px dashed #f0f3f9; }
+    .act-item:first-of-type { border-top: 0; padding-top: 0; }
+    .prio { font-weight: 700; }
+    .prio-p0 { color: #cf1322; }
+    .prio-p1 { color: #b45309; }
+    .dept { color: #6b7280; }
+
+    .brief-card__foot {
+      padding: 10px 18px 12px; margin-top: 10px;
+      border-top: 1px dashed #eef2f8;
+      font-size: 11px; color: #9ca3af; line-height: 1.55;
+      display: flex; flex-wrap: wrap; gap: 4px 14px;
+    }
+
+    /* ----- 预警页表格 ----- */
+    .warn-table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+    .warn-table col.c-level { width: 52px; }
+    .warn-table col.c-target { width: 120px; }
+    .warn-table col.c-reason { width: auto; }
+    .warn-table col.c-time { width: 132px; }
+    .warn-table col.c-owner { width: 64px; }
+    .warn-table col.c-status { width: 72px; }
+    .warn-table col.c-op { width: 148px; }
+
+    .warn-table th {
+      text-align: left; font-weight: 600; color: #4b5563; background: #f7f9fc;
+      padding: 10px 12px; border-bottom: 1px solid #eef2f6; white-space: nowrap;
+    }
+    .warn-table td { padding: 12px 8px; border-bottom: 1px solid #f3f5f8; color: #374151; vertical-align: middle; }
+    .warn-table td.ellipsis, .warn-table th.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .warn-table tr.is-open { background: #f5f9ff; }
+    .warn-table tr.is-open td { border-bottom-color: #d7e3f7; }
+    .level-high { color: #cf1322; font-weight: 600; }
+    .status-pill {
+      display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+      border-radius: 4px; font-size: 12px; background: #f0f9eb; color: #67c23a; border: 1px solid #e1f3d8;
+    }
+    .table-foot { padding: 10px 12px; font-size: 12px; color: #6b7280; display: flex; align-items: center; gap: 10px; }
+    .pager { display: inline-flex; align-items: center; gap: 6px; color: #9ca3af; }
+    .pager em {
+      font-style: normal; width: 22px; height: 22px; border-radius: 4px;
+      background: #1e6fff; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 12px;
+    }
+
+    /* ----- 右侧解读抽屉 ----- */
+    .drawer-mask {
+      display: none; position: fixed; inset: 0; z-index: 2550;
+      background: rgba(10, 29, 56, 0.28);
+    }
+    body.is-drawer .drawer-mask { display: block; }
+    body.is-drawer .eagle-content { padding-right: 442px; }
+
+    .ai-drawer {
+      position: fixed; top: 0; right: 0; bottom: 0; width: 420px; z-index: 2560;
+      background: #fff; border-left: 1px solid #e6eaf2;
+      box-shadow: -8px 0 28px rgba(16,24,40,0.12);
+      transform: translateX(100%); transition: transform 0.22s ease;
+      display: flex; flex-direction: column;
+    }
+    body:not(.is-shot) .ai-drawer { top: 42px; }
+    body.is-drawer .ai-drawer { transform: translateX(0); }
+    .ai-drawer__head {
+      padding: 12px 16px 10px; border-bottom: 1px solid #eef2f8; flex-shrink: 0;
+    }
+    .ai-drawer__head-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+    .ai-drawer__title { font-size: 15px; font-weight: 700; color: #0a1d38; display: flex; align-items: center; gap: 8px; }
+    .ai-drawer__meta { margin-top: 6px; font-size: 12px; color: #6b7280; line-height: 1.6; display:flex; flex-wrap:wrap; gap:2px 12px; }
+    .ai-drawer__body { flex: 1; overflow-y: auto; padding: 12px 16px 16px; }
+    .ai-drawer__foot {
+      flex-shrink: 0; padding: 10px 16px 14px; border-top: 1px solid #eef2f8;
+      background: #fff; display: flex; flex-direction: column; gap: 8px;
+    }
+    .mini-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 10px 0; }
+    .mini-m {
+      background: #f8faff; border: 1px solid #eef2f8; border-radius: 8px; padding: 8px 8px;
+    }
+    .mini-m__l { font-size: 11px; color: #6b7280; }
+    .mini-m__v { font-size: 16px; font-weight: 700; letter-spacing: -0.3px; margin-top: 2px; }
+    .mini-m__v small { font-size: 11px; font-weight: 500; color: #6b7280; }
+    .sec { margin-top: 8px; }
+    .sec:first-of-type { margin-top: 0; }
+    .sec__label {
+      font-size: 12px; font-weight: 700; color: #1e6fff;
+      letter-spacing: 0.4px; margin-bottom: 6px;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .sec__label::before { content: ''; width: 3px; height: 12px; border-radius: 2px; background: var(--eagle-primary); }
+    .sec__body { font-size: 13px; line-height: 1.65; color: #374151; }
+    .sec__body p { margin: 0; }
+    .sec__body ul, .sec__body ol { margin: 0; padding-left: 18px; }
+    .sec__body li + li { margin-top: 4px; }
+
+    /* ----- FAB / 追问窗口 ----- */
+    .ai-fab {
+      position: fixed; right: 24px; bottom: 24px; z-index: 2400;
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 10px 18px; border: 1px solid #e6eaf2; border-radius: 999px;
+      background: #fff; color: #1f2937; font-size: 13px;
+      box-shadow: 0 8px 20px rgba(31,41,55,0.12);
+    }
+    .ai-fab:hover { border-color: #1e6fff; color: #1e6fff; }
+    .ai-fab__dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: linear-gradient(135deg, #1e6fff, #00b4a6);
+    }
+    body.is-open .ai-fab { display: none; }
+
+    .ai-overlay {
+      display: none; position: fixed; inset: 0; z-index: 2500;
+      background: rgba(10, 29, 56, 0.46);
+      align-items: center; justify-content: center; padding: 24px;
+    }
+    body.is-open .ai-overlay { display: flex; }
+    .ai-dialog {
+      width: 80vw; max-width: 1200px; height: 80vh;
+      background: #fff; border-radius: 12px;
+      border: 1px solid #e6eaf2;
+      box-shadow: 0 16px 40px rgba(31,41,55,0.22);
+      display: flex; overflow: hidden; position: relative;
+    }
+    .ai-hist {
+      width: 240px; flex-shrink: 0;
+      border-right: 1px solid #eef2f8; background: #fbfcfe;
+      display: flex; flex-direction: column;
+    }
+    .ai-hist__top { padding: 14px 12px 10px; }
+    .btn-new {
+      width: 100%; height: 34px; border-radius: 8px;
+      border: 1px solid #dce8ff; background: #f2f7ff; color: #1e6fff;
+      font-size: 13px; font-weight: 600;
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+    }
+    .btn-new:hover { background: #e8f1ff; }
+    .ai-hist__list { flex: 1; overflow-y: auto; padding: 4px 8px 12px; }
+    .ai-hist__group { font-size: 11px; color: #9ca3af; letter-spacing: 0.6px; padding: 10px 8px 6px; }
+    .hist-item {
+      position: relative; width: 100%; text-align: left;
+      border: 1px solid transparent; background: transparent;
+      border-radius: 8px; padding: 8px 28px 8px 10px; margin-bottom: 4px; color: #1f2937;
+    }
+    .hist-item:hover { background: #fff; border-color: #eef2f8; }
+    .hist-item.is-active { background: #fff; border-color: #c7d8ff; box-shadow: 0 1px 2px rgba(30,111,255,0.08); }
+    .hist-item__q {
+      font-size: 13px; line-height: 1.4;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .hist-item__t { display: block; margin-top: 3px; font-size: 11px; color: #9ca3af; }
+    .ai-hist__foot { padding: 10px 12px 12px; border-top: 1px solid #eef2f8; }
+    .link-btn { border: 0; background: none; color: #6b7280; font-size: 12px; padding: 0; }
+    .link-btn:hover { color: var(--eagle-bad); }
+
+    .ai-main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: #fff; }
+    .ai-main__head {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+      padding: 10px 16px 8px; border-bottom: 1px solid #eef2f8; flex-shrink: 0;
+    }
+    .ai-main__title {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      font-size: 15px; font-weight: 600; color: #1f2937;
+    }
+    .ai-main__meta { font-size: 12px; font-weight: 400; color: var(--eagle-text-2); }
+    .ai-main__actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+    .btn-text {
+      border: 0; background: none; color: #6b7280; font-size: 13px;
+      padding: 4px 8px; border-radius: 6px;
+    }
+    .btn-text:hover { background: #f3f6fb; color: #1f2937; }
+    .ctx-bar {
+      margin: 0 16px 0; padding: 7px 10px; border-radius: 8px;
+      background: #f4f7ff; border: 1px solid #e3ebfb;
+      font-size: 12px; color: #35508a; display: flex; align-items: center; gap: 8px;
+    }
+    .ctx-bar b { font-weight: 700; color: #1e3a8a; }
+    .ai-stream { flex: 1; overflow-y: auto; padding: 10px 18px 12px; background: #fbfcfe; }
+    .msg { max-width: 100%; margin-bottom: 8px; }
+    .msg--user { display: flex; justify-content: flex-end; }
+    .msg--user > div { max-width: 80%; display: flex; flex-direction: column; align-items: flex-end; }
+    .msg__bubble {
+      max-width: 100%; background: #1e6fff; color: #fff;
+      border-radius: 12px 12px 4px 12px; padding: 8px 14px; font-size: 13.5px; line-height: 1.55;
+    }
+    .msg__time { margin-top: 4px; font-size: 11px; color: #9ca3af; text-align: right; }
+    .msg--ai { display: flex; gap: 10px; align-items: flex-start; }
+    .msg__avatar {
+      flex-shrink: 0; width: 28px; height: 28px; border-radius: 8px; margin-top: 2px;
+      background: linear-gradient(135deg, #1e6fff, #00b4a6);
+      color: #fff; font-size: 12px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .msg__card {
+      flex: 1; min-width: 0;
+      background: #fff; border: 1px solid #eef2f8; border-radius: 12px;
+      padding: 12px 16px; box-shadow: var(--eagle-shadow);
+    }
+    .msg__tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .footnote {
+      margin-top: 8px; padding-top: 8px; border-top: 1px dashed #eef2f8;
+      font-size: 11px; color: #9ca3af; line-height: 1.55;
+    }
+    .echo { margin-top: 10px; padding-top: 10px; border-top: 1px solid #eef2f8; }
+    .echo__title {
+      font-size: 12px; font-weight: 700; color: #1f2937; margin-bottom: 8px;
+      display: flex; align-items: center; gap: 6px;
+    }
+    .echo-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; }
+    .echo-card { background: #f8faff; border: 1px solid #eef2f8; border-radius: 8px; padding: 8px 10px; }
+    .echo-card__label { font-size: 11px; color: #6b7280; }
+    .echo-card__value { font-size: 18px; font-weight: 700; letter-spacing: -0.3px; margin-top: 2px; line-height: 1.2; }
+    .echo-card__value small { font-size: 11px; font-weight: 500; color: #6b7280; }
+    .echo-card__delta { margin-top: 4px; font-size: 11px; color: #6b7280; }
+    .echo-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+    .mini-chart { background: #fafbfe; border: 1px solid #f0f3f9; border-radius: 8px; padding: 8px 8px 4px; }
+    .mini-chart__h { font-size: 11px; color: #6b7280; padding: 0 4px 2px; display: flex; align-items: center; justify-content: space-between; }
+    .mini-chart__box { height: 132px; }
+    .quotes { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+    .quote {
+      font-size: 12px; line-height: 1.55; color: #4b5563;
+      background: #fafbfe; border: 1px solid #f0f3f9; border-radius: 8px; padding: 8px 10px;
+    }
+    .quote__meta { color: #9ca3af; font-size: 11px; margin-bottom: 3px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .tag-chip {
+      display: inline-block; padding: 1px 8px; border-radius: 4px; font-size: 11px;
+      background: #eef2fb; color: #35508a; border: 1px solid #dde6f7;
+    }
+    .source { border: 1px solid #f0f3f9; border-radius: 8px; background: #fafbfe; margin-bottom: 10px; }
+    .source summary {
+      cursor: pointer; list-style: none; padding: 8px 10px; font-size: 12px; color: #6b7280;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .source summary::-webkit-details-marker { display: none; }
+    .source summary::after { content: '展开'; font-size: 11px; color: #9ca3af; }
+    .source[open] summary::after { content: '收起'; }
+    .source__body { padding: 0 10px 10px; }
+    .source__row {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px; color: #374151; background: #fff;
+      border: 1px solid #eef2f8; border-radius: 6px; padding: 6px 8px; margin-top: 6px;
+    }
+    .echo-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .follow-cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-bottom: 10px; }
+    .follow-card { background: #fff; border: 1px solid #eef2f8; border-radius: 8px; padding: 8px; }
+    .follow-card__layer { font-size: 10px; color: #1e6fff; font-weight: 700; margin-bottom: 2px; }
+    .follow-card__t { font-size: 12px; color: #1f2937; line-height: 1.45; font-weight: 600; }
+    .follow-card__m { font-size: 11px; color: #6b7280; margin-top: 3px; }
+
+    .ai-foot { flex-shrink: 0; border-top: 1px solid #eef2f8; padding: 8px 16px 10px; background: #fff; }
+    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+    .chip {
+      font-size: 12px; color: #1e6fff; background: #f2f7ff;
+      border: 1px solid #dce8ff; border-radius: 999px; padding: 3px 10px;
+    }
+    .chip:hover { background: #e8f1ff; }
+    .chip.is-active { background: #1e6fff; color: #fff; border-color: #1e6fff; }
+    .composer { display: flex; align-items: flex-end; gap: 8px; }
+    .composer textarea {
+      flex: 1; height: 38px; resize: none; border: 1px solid #e6e9f0;
+      border-radius: 8px; padding: 8px 10px; font-size: 13px; color: #1f2937;
+      outline: none; background: #fff;
+    }
+    .composer textarea:focus { border-color: #1e6fff; box-shadow: 0 0 0 3px rgba(30,111,255,0.12); }
+    .composer textarea::placeholder { color: #9ca3af; }
+    .ai-foot__hint { margin-top: 4px; font-size: 11px; color: #9ca3af; }
+
+    .toast {
+      position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%) translateY(16px);
+      z-index: 3300; background: rgba(10,29,56,0.92); color: #fff;
+      font-size: 13px; padding: 8px 16px; border-radius: 8px;
+      opacity: 0; pointer-events: none; transition: all 0.2s ease;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    /* 完整研判弹层 */
+    .full-mask {
+      display: none; position: fixed; inset: 0; z-index: 2580;
+      background: rgba(10, 29, 56, 0.46);
+      align-items: center; justify-content: center; padding: 24px;
+    }
+    body.is-full .full-mask { display: flex; }
+    .full-panel {
+      width: 760px; max-width: 92vw; max-height: 84vh; overflow: auto;
+      background: #fff; border-radius: 12px; border: 1px solid #e6eaf2;
+      box-shadow: 0 16px 40px rgba(31,41,55,0.22); padding: 20px 22px 18px;
+    }
+    .full-panel__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+    .full-panel__title { font-size: 16px; font-weight: 700; color: #0a1d38; display: flex; align-items: center; gap: 8px; }
+
+    [data-page] { display: none; }
+    body[data-scene="dashboard"] [data-page="dashboard"],
+    body[data-scene="followup"] [data-page="dashboard"],
+    body[data-scene="drawer"] [data-page="warning"] { display: block; }
+    body[data-scene="dashboard"] .nav-dash,
+    body[data-scene="followup"] .nav-dash { }
+    body[data-scene="drawer"] .nav-warn { }
+
+    @media (max-width: 1280px) {
+      .grid-2 { grid-template-columns: 1fr; }
+      .top3, .act-layers, .follow-cards { grid-template-columns: 1fr; }
+      .metric-grid { grid-template-columns: 1fr 1fr; }
+    }
+    @media (max-width: 900px) {
+      .eagle-sidebar { display: none; }
+      .ai-dialog { width: 100vw; height: 100vh; max-width: none; border-radius: 0; }
+      .echo-metrics, .echo-charts { grid-template-columns: 1fr; }
+      .ai-drawer { width: 100%; }
+    }
+  </style>
+</head>
+<body data-scene="dashboard">
+  <div class="preview-bar">
+    <div class="preview-bar__left">
+      <div class="preview-bar__mark"><b>静态预览</b>AI 分析师定位 · 不改项目代码</div>
+    </div>
+    <div class="preview-tabs" role="tablist">
+      <button class="preview-tab is-active" type="button" data-scene="dashboard">看板：今日研判</button>
+      <button class="preview-tab" type="button" data-scene="drawer">预警页：AI 解读</button>
+      <button class="preview-tab" type="button" data-scene="followup">追问窗口</button>
+    </div>
+    <div class="preview-bar__hint">也可使用 #dashboard / #drawer / #followup 切换</div>
+  </div>
+
+  <div class="eagle-layout">
+    <aside class="eagle-sidebar">
+      <div class="eagle-logo">
+        <div class="eagle-logo__mark">妆</div>
+        <div class="eagle-logo__text">
+          <b>美妆舆情监控</b>
+          <span>Beauty Opinion Monitor</span>
+        </div>
+      </div>
+      <nav class="eagle-menu">
+        <div class="eagle-menu__group">业务监测</div>
+        <a class="eagle-menu__item nav-dash is-active" href="#dashboard" data-scene="dashboard">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 14a1 1 0 0 1-.78-1.63l7.11-8.88a1.2 1.2 0 0 1 1.86 0l7.1 8.88A1 1 0 0 1 18.49 14H4z"/><path d="M6 14v5a1 1 0 0 0 1 1h3v-4h4v4h3a1 1 0 0 0 1-1v-5"/></svg>
+          <span>美妆舆情看板</span>
+        </a>
+        <a class="eagle-menu__item" href="javascript:void(0)" data-toast="此预览不进入分析页">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19h16M5 16l4.5-6 3.5 3.5L19 7"/><path d="M15 7h4v4"/></svg>
+          <span>品类与商品分析</span>
+        </a>
+        <a class="eagle-menu__item" href="javascript:void(0)" data-toast="此预览不进入评论搜索">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+          <span>评论搜索</span>
+        </a>
+        <a class="eagle-menu__item nav-warn" href="#drawer" data-scene="drawer">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 7 3 9H3c0-2 3-2 3-9"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>
+          <span>预警中心</span>
+        </a>
+        <div class="eagle-menu__group">AI 洞察</div>
+        <a class="eagle-menu__item" href="javascript:void(0)" data-toast="此预览不进入 AI 洞察页">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3l1.2 5.2L18 9l-4.8 1.8L12 16l-1.2-5.2L6 9l4.8-.8L12 3z"/><path d="M18 14l.6 2.4L21 17l-2.4.6L18 20l-.6-2.4L15 17l2.4-.6L18 14z"/></svg>
+          <span>AI 洞察</span>
+        </a>
+        <div class="eagle-menu__group">基础配置</div>
+        <a class="eagle-menu__item" href="javascript:void(0)" data-toast="此预览不进入基础配置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9c.3.7 1 1.1 1.7 1.2H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          <span>基础配置</span>
+        </a>
+      </nav>
+    </aside>
+
+    <div class="eagle-main">
+      <header class="eagle-header">
+        <div class="eagle-header__title" id="pageTitle">
+          美妆舆情看板
+          <small id="pageDesc">评论量、情感与主要问题</small>
+        </div>
+        <div class="eagle-header__right">
+          <span class="el-tag el-tag--plain el-tag--warning">美妆模拟数据</span>
+          <span class="el-tag el-tag--plain el-tag--info">2026-10-15 至 2026-11-13</span>
+          <button class="icon-btn" type="button" title="接口文档" data-toast="静态预览不打开接口文档">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M7 3h7l5 5v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path d="M14 3v6h6"/></svg>
+          </button>
+          <div class="eagle-user">
+            <span class="eagle-avatar">演</span>
+            演示操作
+          </div>
+        </div>
+      </header>
+
+      <main class="eagle-content">
+        <!-- ===== 看板 ===== -->
+        <div data-page="dashboard">
+          <div class="filter-bar">
+            <div class="filter-bar__item"><span class="filter-bar__label">品类</span><span class="fake-select">全部品类</span></div>
+            <div class="filter-bar__item"><span class="filter-bar__label">品牌</span><span class="fake-select">全部品牌</span></div>
+            <div class="filter-bar__item"><span class="filter-bar__label">渠道</span><span class="fake-select">全部渠道</span></div>
+            <div class="filter-bar__item"><span class="filter-bar__label">商品</span><span class="fake-select">全部商品</span></div>
+            <div class="filter-bar__item">
+              <span class="filter-bar__label">周期</span>
+              <span class="period-seg"><span>日</span><span class="is-on">周</span><span>月</span></span>
+            </div>
+            <div class="filter-bar__item">
+              <span class="fake-date">2026-10-15　至　2026-11-13</span>
+            </div>
+            <div class="filter-bar__item" style="margin-left:auto;gap:8px;">
+              <button class="btn btn--solid" type="button" data-toast="静态预览不请求接口">刷新</button>
+              <button class="btn btn--ghost" type="button" data-toast="静态预览不重置筛选">重置</button>
+            </div>
+          </div>
+
+          <section class="brief-card" aria-label="今日舆情研判">
+            <div class="brief-card__head">
+              <div class="brief-card__title">
+                <span class="ai-mark">研</span>
+                今日舆情研判
+                <span class="risk risk--high">风险：高</span>
+                <span class="el-tag el-tag--plain el-tag--info">统计日期 2026-11-12</span>
+              </div>
+              <div class="brief-card__actions">
+                <button class="btn btn--solid" type="button" id="btnAskBrief" style="height:32px;padding:0 14px;font-size:13px;">追问这条研判</button>
+                <button class="btn btn--ghost" type="button" id="btnFullBrief">查看完整研判</button>
+              </div>
+            </div>
+            <div class="brief-lead">
+              <strong>2026-11-12，需要优先处理的是演示护肤精华A。</strong>
+              当日 30 条评论中有 18 条差评，差评率 60%，PSI 为 -33.33，已达到差评率 40%、样本不少于 20 的预警线。18 条差评分散在 9 个负向标签上，不能归为单一原因；其中使用耐受负向 2 条（刺痛、泛红并已停用）属于安全类，应优先处理。
+            </div>
+            <div class="brief-sections">
+              <div>
+                <div class="brief-sec__h">重点关注商品 Top3</div>
+                <div class="top3">
+                  <article class="sku-card is-focus">
+                    <div class="sku-card__top">
+                      <div class="sku-card__name"><span class="rank-cell top1">1</span>演示护肤精华A</div>
+                      <span class="risk risk--high">高</span>
+                    </div>
+                    <div class="sku-card__metrics">
+                      <span>评论 <b>30</b></span>
+                      <span>差评 <b>18</b></span>
+                      <span>差评率 <b>60%</b></span>
+                      <span>PSI <b>-33.33</b></span>
+                    </div>
+                    <div class="sku-card__reason">已达预警线 40%。使用耐受（刺痛、泛红）2 条须优先处理；其余 8 个负向标签各 2 条，差评点分散。</div>
+                  </article>
+                  <article class="sku-card">
+                    <div class="sku-card__top">
+                      <div class="sku-card__name"><span class="rank-cell top2">2</span>演示粉底液A<span class="sample-flag">示例</span></div>
+                      <span class="risk risk--mid">中</span>
+                    </div>
+                    <div class="sku-card__metrics">
+                      <span>差评率 <b>28%</b><span class="sample-flag">示例</span></span>
+                      <span>PSI <b>12.00</b><span class="sample-flag">示例</span></span>
+                    </div>
+                    <div class="sku-card__reason">持妆与色号负向占比偏高，建议观察是否持续。<span class="sample-flag">示例</span></div>
+                  </article>
+                  <article class="sku-card">
+                    <div class="sku-card__top">
+                      <div class="sku-card__name"><span class="rank-cell top3">3</span>演示口红A<span class="sample-flag">示例</span></div>
+                      <span class="risk risk--mid">中</span>
+                    </div>
+                    <div class="sku-card__metrics">
+                      <span>差评率 <b>22%</b><span class="sample-flag">示例</span></span>
+                      <span>PSI <b>18.00</b><span class="sample-flag">示例</span></span>
+                    </div>
+                    <div class="sku-card__reason">显色与唇部肤感负向有所增多，尚未达到预警线。<span class="sample-flag">示例</span></div>
+                  </article>
+                </div>
+              </div>
+              <div>
+                <div class="brief-sec__h">建议跟进<span style="font-weight:500;color:#9ca3af;">（规则库入选 5 条 · 客服仅为其中一类执行部门）</span></div>
+                <div class="act-layers">
+                  <div class="act-col">
+                    <div class="act-col__h">立即处理<span>24 小时内</span></div>
+                    <div class="act-item"><span class="prio prio-p0">P0</span> · <span class="dept">客服</span>：24 小时内回访刺痛、泛红用户，记录渠道与批次，优先退换，并告知停止使用。不做医疗诊断。</div>
+                    <div class="act-item"><span class="prio prio-p0">P0</span> · <span class="dept">品控</span>：核查相关批次留样与配方说明，评估是否暂停问题批次出货，由人工做最终决定。</div>
+                  </div>
+                  <div class="act-col">
+                    <div class="act-col__h">短期优化<span>1～2 周</span></div>
+                    <div class="act-item"><span class="prio prio-p1">P1</span> · <span class="dept">品控</span>：改进包装密封，评估瓶口 / 管体内衬，减少到货渗漏。</div>
+                    <div class="act-item"><span class="prio prio-p1">P1</span> · <span class="dept">商品详情</span>：重写详情页功效描述，把保湿卖点写清适用边界，避免无法被评论支撑的表述。</div>
+                  </div>
+                  <div class="act-col">
+                    <div class="act-col__h">持续观察<span>3 天</span></div>
+                    <div class="act-item"><span class="prio prio-p1">P1</span> · <span class="dept">运营</span>：连续 3 天盯差评率、PSI 以及耐受、包装、保湿负向条数，目标是差评率回落到 40% 以下。</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="brief-card__foot">
+              <span>生成于 2026-11-13 22:40（上海时区）</span>
+              <span>统计日期 2026-11-12</span>
+              <span>AI 研判，仅供参考 · 模拟数据</span>
+            </div>
+          </section>
+
+          <div class="metric-grid">
+            <div class="metric-card" style="--metric-color: rgba(30,111,255,0.12)">
+              <div class="metric-card__icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#1e6fff" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              </div>
+              <div class="metric-card__body">
+                <div class="metric-card__label">评论量</div>
+                <div class="metric-card__value">5,400<small>条</small></div>
+                <div class="metric-card__foot">当前筛选范围内</div>
+              </div>
+            </div>
+            <div class="metric-card" style="--metric-color: rgba(239,68,68,0.10)">
+              <div class="metric-card__body" style="width:100%">
+                <div class="metric-card__label">评价构成</div>
+                <div class="sentiment-split">
+                  <div class="sentiment-split__item is-good"><em>4,021</em><span>好评</span></div>
+                  <div class="sentiment-split__item is-mid"><em>540</em><span>中评</span></div>
+                  <div class="sentiment-split__item is-bad"><em>839</em><span>差评</span></div>
+                </div>
+                <div class="metric-card__foot">好评率 74.46%　差评率 15.54%</div>
+              </div>
+            </div>
+            <div class="metric-card" style="--metric-color: rgba(0,180,166,0.12)">
+              <div class="metric-card__icon" style="color:#00b4a6">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#00b4a6" stroke-width="1.8"><path d="M4 19h16M5 16l4.5-6 3.5 3.5L19 7"/></svg>
+              </div>
+              <div class="metric-card__body">
+                <div class="metric-card__label">情感指数 PSI</div>
+                <div class="metric-card__value">65.47<small>%</small></div>
+                <div class="metric-card__foot">不含中评；当前范围为全样本</div>
+              </div>
+            </div>
+            <div class="metric-card" style="--metric-color: rgba(245,158,11,0.16)">
+              <div class="metric-card__icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#d97706" stroke-width="1.8"><path d="M12 9v4M12 17h.01"/><path d="M10.3 4.9L1.8 19a2 2 0 0 0 1.7 3h16.9a2 2 0 0 0 1.7-3L13.7 4.9a2 2 0 0 0-3.4 0z"/></svg>
+              </div>
+              <div class="metric-card__body">
+                <div class="metric-card__label">待处理预警</div>
+                <div class="metric-card__value">0<small>条</small></div>
+                <div class="metric-card__foot">只统计待处理（NEW），点击进入预警中心</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="eagle-card">
+            <div class="eagle-card__head">
+              <div class="eagle-card__title">情感趋势</div>
+              <div class="eagle-card__extra">
+                <button class="btn btn--sm btn--primary" type="button" data-interpret="trend">AI 解读</button>
+              </div>
+            </div>
+            <div class="eagle-card__body">
+              <div id="dashTrend" class="chart-box"></div>
+              <div class="chart-note">按周汇总：不完整周已在横轴标注。本趋势图为现有看板示意复刻，不是精华A 当日研判依据。</div>
+            </div>
+          </div>
+
+          <div class="grid grid-2">
+            <div class="eagle-card">
+              <div class="eagle-card__head">
+                <div class="eagle-card__title">讨论热点</div>
+                <div class="eagle-card__extra">
+                  <span class="switch"><i></i>只看负向</span>
+                  <button class="btn btn--sm btn--primary" type="button" data-interpret="hot">AI 解读</button>
+                </div>
+              </div>
+              <div class="eagle-card__body" style="padding-top:8px;">
+                <table class="hot-table">
+                  <thead><tr><th>标签</th><th>路径</th><th class="num">命中</th><th class="num">负向</th><th></th></tr></thead>
+                  <tbody>
+                    <tr><td>气味体验正向</td><td>产品 / 气味体验 / 气味体验评价</td><td class="num">421</td><td class="num">0</td><td><button class="btn--link" type="button" data-toast="静态预览不跳转评论搜索">查看评论</button></td></tr>
+                    <tr><td>品牌信任正向</td><td>品牌宣传 / 品牌信任 / 品牌信任评价</td><td class="num">420</td><td class="num">0</td><td><button class="btn--link" type="button" data-toast="静态预览不跳转评论搜索">查看评论</button></td></tr>
+                    <tr><td>价格体验正向</td><td>销售 / 价格体验 / 价格体验评价</td><td class="num">418</td><td class="num">0</td><td><button class="btn--link" type="button" data-toast="静态预览不跳转评论搜索">查看评论</button></td></tr>
+                    <tr><td>物流运输正向</td><td>销售 / 物流运输 / 物流运输评价</td><td class="num">417</td><td class="num">0</td><td><button class="btn--link" type="button" data-toast="静态预览不跳转评论搜索">查看评论</button></td></tr>
+                    <tr><td>售后服务正向</td><td>服务受众 / 售后服务 / 售后服务评价</td><td class="num">417</td><td class="num">0</td><td><button class="btn--link" type="button" data-toast="静态预览不跳转评论搜索">查看评论</button></td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="eagle-card">
+              <div class="eagle-card__head">
+                <div class="eagle-card__title">预警说明</div>
+                <div class="eagle-card__extra">
+                  <button class="btn btn--sm btn--primary" type="button" data-interpret="alert">AI 解读</button>
+                </div>
+              </div>
+              <div class="eagle-card__body">
+                <p class="alert-copy">待处理 <b>0</b> 条。预警是核查线索，不等于已确认产品缺陷。待处理只统计 NEW。</p>
+                <div class="alert-recent">
+                  <div class="alert-recent__label">最近已处理</div>
+                  <div class="alert-recent__title">演示护肤精华A · 高 · 已解决</div>
+                  <div class="alert-recent__meta">2026-11-13 11:04（上海时区）</div>
+                  <div class="alert-recent__msg">商品 演示护肤精华A 在 2026-11-12 差评 18 / 共 30 条，差评率 60.0%，达到阈值 40.000%。</div>
+                </div>
+                <div class="alert-actions">
+                  <button class="btn btn--solid" type="button" data-scene="drawer">进入预警中心</button>
+                  <button class="btn" type="button" data-toast="此预览不进入分析页">品类与商品分析</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ===== 预警中心 ===== -->
+        <div data-page="warning">
+          <div class="page-note">预警用于核查线索，不等于已确认产品缺陷。当前演示未接入登录，处理人由操作者填写并留痕。</div>
+          <div class="filter-bar">
+            <div class="filter-bar__item"><span class="fake-date">2026-11-12</span></div>
+            <button class="btn btn--solid" type="button" data-toast="静态预览不触发扫描">扫描已配置规则</button>
+            <span class="fake-select">全部状态</span>
+            <button class="btn btn--ghost" type="button" data-toast="静态预览不刷新列表">刷新</button>
+          </div>
+          <div class="eagle-card">
+            <div class="eagle-card__head">
+              <div class="eagle-card__title">预警处置队列</div>
+            </div>
+            <div class="eagle-card__body" style="padding:0;">
+              <table class="warn-table">
+                <colgroup>
+                  <col class="c-level" />
+                  <col class="c-target" />
+                  <col class="c-reason" />
+                  <col class="c-time" />
+                  <col class="c-owner" />
+                  <col class="c-status" />
+                  <col class="c-op" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>等级</th>
+                    <th>对象</th>
+                    <th class="ellipsis">触发原因</th>
+                    <th>发生时间</th>
+                    <th>负责人</th>
+                    <th>状态</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr class="is-open" id="alertRow">
+                    <td><span class="level-high">高</span></td>
+                    <td>演示护肤精华A</td>
+                    <td class="ellipsis" title="商品 演示护肤精华A 在 2026-11-12 差评 18 / 共 30 条，差评率 60.0%，达到阈值 40.000%。">18 / 30 条，差评率 60%，阈值 40%</td>
+                    <td>2026-11-13 11:04</td>
+                    <td>验收员</td>
+                    <td><span class="status-pill">已解决</span></td>
+                    <td style="white-space:nowrap;">
+                      <button class="btn btn--sm btn--primary" type="button" data-interpret="alert" id="btnRowInterpret">AI 解读</button>
+                      <button class="btn btn--sm" type="button" data-toast="静态预览不打开核查处置">核查处置</button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+              <div class="table-foot">共 1 条　<span class="pager">&lt; <em>1</em> &gt;</span></div>
+            </div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <button class="ai-fab" id="fab" type="button" aria-label="打开 AI 分析师">
+    <span class="ai-fab__dot"></span>AI 分析师
+  </button>
+
+  <!-- 解读抽屉 -->
+  <div class="drawer-mask" id="drawerMask"></div>
+  <aside class="ai-drawer" id="aiDrawer" role="dialog" aria-label="AI 解读">
+    <div class="ai-drawer__head">
+      <div class="ai-drawer__head-row">
+        <div class="ai-drawer__title"><span class="ai-mark" style="width:22px;height:22px;border-radius:6px;background:linear-gradient(135deg,#1e6fff,#00b4a6);color:#fff;font-size:11px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;">研</span>AI 解读 · 精华A 预警</div>
+        <button class="btn-text" type="button" id="btnCloseDrawer">关闭</button>
+      </div>
+      <div class="ai-drawer__meta">
+        <span>对象：演示护肤精华A</span>
+        <span>统计日期 2026-11-12</span>
+        <span>等级 高</span>
+        <span>记录状态 已解决</span>
+      </div>
+    </div>
+    <div class="ai-drawer__body" id="drawerBody">
+      <!-- filled by js default alert content in HTML already -->
+      <div class="sec">
+        <div class="sec__label">结论 <span class="risk risk--high">风险：高</span></div>
+        <div class="sec__body">
+          <p>2026-11-12，演示护肤精华A 触发差评率预警：当日 30 条评论中差评 18 条，差评率 60%，PSI 为 -33.33，已达到差评率 40%、样本不少于 20 的预警线。该条预警记录当前为已解决，但当日指标仍显示高风险，建议按规则库完成回访与批次核查的闭环确认。</p>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="sec__label">证据</div>
+        <div class="sec__body">
+          <ul>
+            <li>评论 30 条：差评 18、好评 9、中评 3，差评率 60%。</li>
+            <li>PSI = (9 − 18) / (9 + 18) × 100 ≈ -33.33，不含中评。</li>
+            <li>18 条差评分散在 9 个负向标签上，各 2 条、各占 11.11%，不宜单一归因。</li>
+            <li>使用耐受负向 2 条，原文为主诉刺痛、泛红并已停止使用，属安全类，需优先处理。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="sec__label">影响</div>
+        <div class="sec__body">
+          <p>差评率已明显高于预警线。若耐受类差评继续出现，可能扩大为批次级风险；同时包装渗漏与功效预期问题并存，会持续拉低 PSI。记录虽已解决，仍应用 3 天观察窗确认差评率是否回落到 40% 以下。</p>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="sec__label">建议动作</div>
+        <div class="sec__body">
+          <ul>
+            <li><b>立即处理（24 小时内）</b> — <span class="prio prio-p0">P0</span> · 客服：回访刺痛、泛红用户；<span class="prio prio-p0">P0</span> · 品控：核查批次留样与配方说明。</li>
+            <li><b>短期优化（1～2 周）</b> — <span class="prio prio-p1">P1</span> · 品控：改进包装密封；<span class="prio prio-p1">P1</span> · 商品详情：重写功效描述。</li>
+            <li><b>持续观察</b> — <span class="prio prio-p1">P1</span> · 运营：3 天内将差评率回落到 40% 以下。</li>
+          </ul>
+          <p style="margin-top:6px;font-size:12px;color:#9ca3af;">AI 建议，仅供参考，不替代人工决策。客服只是执行部门之一。</p>
+        </div>
+      </div>
+      <div class="mini-metrics">
+        <div class="mini-m"><div class="mini-m__l">评论</div><div class="mini-m__v">30<small> 条</small></div></div>
+        <div class="mini-m"><div class="mini-m__l">差评</div><div class="mini-m__v" style="color:#b42318">18</div></div>
+        <div class="mini-m"><div class="mini-m__l">差评率</div><div class="mini-m__v" style="color:#b42318">60%</div></div>
+        <div class="mini-m"><div class="mini-m__l">PSI</div><div class="mini-m__v" style="color:#b42318">-33.33</div></div>
+      </div>
+      <div class="footnote">统计日期 2026-11-12 · 模拟数据 · PSI 不含中评 · 预警阈值 40%。AI 研判，仅供参考。</div>
+    </div>
+    <div class="ai-drawer__foot">
+      <button class="btn btn--solid" type="button" id="btnDrawerAsk" style="width:100%;height:34px;">继续追问</button>
+    </div>
+  </aside>
+
+  <!-- 完整研判 -->
+  <div class="full-mask" id="fullMask">
+    <div class="full-panel" role="dialog" aria-label="完整研判">
+      <div class="full-panel__head">
+        <div class="full-panel__title">今日舆情研判 · 完整报告 <span class="risk risk--high">风险：高</span></div>
+        <button class="btn-text" type="button" id="btnCloseFull">关闭</button>
+      </div>
+      <div class="sec">
+        <div class="sec__label">结论</div>
+        <div class="sec__body"><p>2026-11-12，需要优先处理的是演示护肤精华A。当日 30 条评论中有 18 条差评，差评率 60%，PSI 为 -33.33，已达到差评率 40%、样本不少于 20 的预警线。</p></div>
+      </div>
+      <div class="sec">
+        <div class="sec__label">证据</div>
+        <div class="sec__body">
+          <ul>
+            <li>演示护肤精华A 当日共 30 条评论，其中差评 18、好评 9、中评 3，差评率 60%。</li>
+            <li>PSI = (9 − 18) / (9 + 18) × 100 ≈ -33.33，不含中评。</li>
+            <li>18 条差评分散在 9 个负向标签上，每个标签 2 条，各占 11.11%，不宜单一归因。</li>
+            <li>与 2026-11-11 相比，评论量、差评率、PSI 均持平，不是单日骤变，而是高风险状态在持续。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="sec__label">影响</div>
+        <div class="sec__body"><p>使用耐受负向 2 条（刺痛、泛红并已停用）属于安全类，若继续出现可能扩大为批次级风险。同时存在包装渗漏、保湿不达预期等问题，会持续拉低 PSI。预置规则已在该日触发；预警记录当前为已解决，仍建议完成回访与批次核查的闭环，并用 3 天观察窗确认差评率是否回落到 40% 以下。</p></div>
+      </div>
+      <div class="sec">
+        <div class="sec__label">建议</div>
+        <div class="sec__body">
+          <ul>
+            <li>立即处理（24 小时内）：P0 · 客服，回访刺痛或泛红用户；P0 · 品控，核查批次留样与配方说明。</li>
+            <li>短期优化（1～2 周）：P1 · 品控，改进包装密封；P1 · 商品详情，重写功效描述。</li>
+            <li>持续观察：P1 · 运营，3 天内将差评率回落到 40% 以下。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="mini-metrics" style="grid-template-columns:repeat(4,1fr);">
+        <div class="mini-m"><div class="mini-m__l">评论</div><div class="mini-m__v">30<small> 条</small></div></div>
+        <div class="mini-m"><div class="mini-m__l">差评 / 好评 / 中评</div><div class="mini-m__v">18 / 9 / 3</div></div>
+        <div class="mini-m"><div class="mini-m__l">差评率</div><div class="mini-m__v" style="color:#b42318">60%</div></div>
+        <div class="mini-m"><div class="mini-m__l">PSI</div><div class="mini-m__v" style="color:#b42318">-33.33</div></div>
+      </div>
+      <div class="footnote">生成于 2026-11-13 22:40（上海时区）· 统计日期 2026-11-12 · AI 研判，仅供参考 · 模拟数据 · 不替代人工决策。</div>
+      <div style="margin-top:14px;display:flex;gap:8px;">
+        <button class="btn btn--solid" type="button" id="btnFullAsk">追问这条研判</button>
+        <button class="btn" type="button" id="btnFullClose2">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 追问窗口 -->
+  <div class="ai-overlay" id="overlay">
+    <div class="ai-dialog" id="dialog" role="dialog" aria-modal="true" aria-label="AI 分析师追问">
+      <aside class="ai-hist">
+        <div class="ai-hist__top">
+          <button class="btn-new" type="button" id="btnNew">＋ 新追问</button>
+        </div>
+        <div class="ai-hist__list">
+          <div class="ai-hist__group">今天</div>
+          <button class="hist-item is-active" type="button" data-thread="why"><span class="hist-item__q">为什么精华A 风险最高</span><span class="hist-item__t">2026-11-13 22:41</span></button>
+          <button class="hist-item" type="button" data-thread="action"><span class="hist-item__q">哪个动作最先做</span><span class="hist-item__t">2026-11-13 22:42</span></button>
+          <div class="ai-hist__group">昨天</div>
+          <button class="hist-item" type="button" data-thread="wow"><span class="hist-item__q">和前一天比呢</span><span class="hist-item__t">2026-11-12 21:18</span></button>
+          <div class="ai-hist__group">更早</div>
+          <button class="hist-item" type="button" data-thread="why"><span class="hist-item__q">查看 11-12 研判口径</span><span class="hist-item__t">2026-11-12 18:06</span></button>
+        </div>
+        <div class="ai-hist__foot">
+          <button class="link-btn" type="button" data-toast="静态预览不清除历史">清空历史</button>
+        </div>
+      </aside>
+      <section class="ai-main">
+        <header class="ai-main__head">
+          <div>
+            <div class="ai-main__title">
+              AI 分析师 · 追问
+              <span class="el-tag el-tag--plain el-tag--warning">模拟数据 / AI 研判</span>
+              <span class="el-tag el-tag--plain el-tag--info">静态预览</span>
+              <span class="ai-main__meta">统计日期 2026-11-12</span>
+            </div>
+          </div>
+          <div class="ai-main__actions">
+            <button class="btn-text" type="button" id="btnClose">收起</button>
+          </div>
+        </header>
+        <div class="ctx-bar" style="margin-top:8px;">基于：<b>2026-11-12 今日舆情研判</b>　·　演示护肤精华A　·　风险 高</div>
+        <div class="ai-stream" id="stream"></div>
+        <footer class="ai-foot">
+          <div class="chips" id="chips">
+            <button class="chip is-active" type="button" data-thread="why">为什么精华A 风险最高</button>
+            <button class="chip" type="button" data-thread="wow">和前一天比呢</button>
+            <button class="chip" type="button" data-thread="action">哪个动作最先做</button>
+          </div>
+          <div class="composer">
+            <textarea id="input" maxlength="120" placeholder="追问这条研判…"></textarea>
+            <button class="btn btn--solid" id="btnSend" type="button">发送</button>
+          </div>
+          <div class="ai-foot__hint">Enter 发送，Shift+Enter 换行。本页为静态预览，发送不会请求接口。回答为研判报告口吻，不替代人工决策。</div>
+        </footer>
+      </section>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status"></div>
+<script>
+(function () {
+  const body = document.body;
+  const toastEl = document.getElementById('toast');
+  const stream = document.getElementById('stream');
+  const input = document.getElementById('input');
+  const pageTitle = document.getElementById('pageTitle');
+  const pageDesc = document.getElementById('pageDesc');
+
+  const TITLES = {
+    dashboard: ['美妆舆情看板', '评论量、情感与主要问题'],
+    followup: ['美妆舆情看板', '评论量、情感与主要问题'],
+    drawer: ['预警中心', '指定日期扫描、处理与留痕']
+  };
+
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toast.tid);
+    toast.tid = setTimeout(() => toastEl.classList.remove('show'), 1800);
+  }
+
+  function parseStart() {
+    const q = new URLSearchParams(location.search);
+    if (q.get('shot') === '1' || q.get('shot') === 'true') body.classList.add('is-shot');
+    let scene = q.get('scene') || '';
+    const h = (location.hash || '').replace(/^#/, '').split('&')[0].split(',')[0];
+    if (!scene && h) scene = h;
+    if (!['dashboard', 'drawer', 'followup'].includes(scene)) scene = 'dashboard';
+    return scene;
+  }
+
+  function setScene(scene, pushHash) {
+    if (!['dashboard', 'drawer', 'followup'].includes(scene)) scene = 'dashboard';
+    body.setAttribute('data-scene', scene);
+    body.classList.toggle('is-open', scene === 'followup');
+    body.classList.toggle('is-drawer', scene === 'drawer');
+    if (scene !== 'followup') body.classList.remove('is-full');
+    document.querySelectorAll('.preview-tab').forEach((t) => {
+      t.classList.toggle('is-active', t.dataset.scene === scene);
+    });
+    document.querySelectorAll('.nav-dash').forEach((el) => el.classList.toggle('is-active', scene !== 'drawer'));
+    document.querySelectorAll('.nav-warn').forEach((el) => el.classList.toggle('is-active', scene === 'drawer'));
+    const t = TITLES[scene];
+    pageTitle.innerHTML = t[0] + ' <small id="pageDesc">' + t[1] + '</small>';
+    if (pushHash !== false) {
+      const q = new URLSearchParams(location.search);
+      const hash = scene + (q.get('shot') === '1' ? '' : '');
+      if (location.hash !== '#' + scene) {
+        history.replaceState(null, '', location.pathname + location.search + '#' + scene);
+      }
+    }
+    requestAnimationFrame(() => {
+      resizeCharts();
+      if (scene === 'followup') {
+        renderThread(currentThread, true);
+      }
+    });
+  }
+
+  /* ---------- 追问内容 ---------- */
+  const echoBlock = `
+    <div class="echo">
+      <div class="echo__title">数据回显</div>
+      <div class="echo-metrics">
+        <div class="echo-card"><div class="echo-card__label">评论</div><div class="echo-card__value">30<small> 条</small></div><div class="echo-card__delta">较上日持平</div></div>
+        <div class="echo-card"><div class="echo-card__label">差评</div><div class="echo-card__value" style="color:#b42318">18</div><div class="echo-card__delta">好评 9 · 中评 3</div></div>
+        <div class="echo-card"><div class="echo-card__label">差评率</div><div class="echo-card__value" style="color:#b42318">60%</div><div class="echo-card__delta">预警线 40% · 较上日持平</div></div>
+        <div class="echo-card"><div class="echo-card__label">PSI</div><div class="echo-card__value" style="color:#b42318">-33.33</div><div class="echo-card__delta">不含中评 · 较上日持平</div></div>
+      </div>
+      <div class="echo-charts">
+        <div class="mini-chart">
+          <div class="mini-chart__h"><span>差评标签分布（各 2 条）</span></div>
+          <div class="mini-chart__box" id="chartTags"></div>
+        </div>
+        <div class="mini-chart">
+          <div class="mini-chart__h"><span>近 7 天差评率</span><span class="sample-flag">示例</span></div>
+          <div class="mini-chart__box" id="chartTrendMini"></div>
+        </div>
+      </div>
+      <div class="quotes">
+        <div class="quote"><div class="quote__meta">演示护肤精华A · 2026-11-12 · <span class="tag-chip">使用耐受负向</span></div>本次使用后个人感觉刺痛并出现泛红，已经停止使用。【模拟评论】</div>
+        <div class="quote"><div class="quote__meta">演示护肤精华A · 2026-11-12 · <span class="tag-chip">美妆包装负向</span></div>瓶口或管体密封不严，收到时出现渗漏。【模拟评论】</div>
+        <div class="quote"><div class="quote__meta">演示护肤精华A · 2026-11-12 · <span class="tag-chip">保湿体验负向</span></div>保湿体验不理想，使用后脸部仍有干燥感。【模拟评论】</div>
+      </div>
+      <div class="echo__title" style="margin-top:2px;">建议跟进</div>
+      <div class="follow-cards">
+        <div class="follow-card"><div class="follow-card__layer">立即 · P0</div><div class="follow-card__t">回访刺痛、泛红用户</div><div class="follow-card__m">客服 · 24 小时内</div></div>
+        <div class="follow-card"><div class="follow-card__layer">立即 · P0</div><div class="follow-card__t">核查批次留样</div><div class="follow-card__m">品控 · 24 小时内</div></div>
+        <div class="follow-card"><div class="follow-card__layer">短期 · P1</div><div class="follow-card__t">改进包装密封</div><div class="follow-card__m">品控 · 1～2 周</div></div>
+        <div class="follow-card"><div class="follow-card__layer">短期 · P1</div><div class="follow-card__t">重写功效描述</div><div class="follow-card__m">商品详情 · 1～2 周</div></div>
+        <div class="follow-card"><div class="follow-card__layer">观察 · P1</div><div class="follow-card__t">差评率回落至 40% 以下</div><div class="follow-card__m">运营 · 3 天</div></div>
+      </div>
+      <details class="source">
+        <summary>数据来源</summary>
+        <div class="source__body">
+          <div class="source__row">get_sku_status · sku=演示护肤精华A · date=2026-11-12</div>
+          <div class="source__row">get_sku_ranking · order=badRateDesc · date=2026-11-12</div>
+          <div class="source__row">get_negative_reasons · sku=演示护肤精华A · date=2026-11-12</div>
+          <div class="source__row">get_action_playbook · 入选 5 条动作（规则库）</div>
+        </div>
+      </details>
+      <div class="echo-actions">
+        <button class="btn btn--primary" type="button" data-toast="实现后将跳转看板并带上 演示护肤精华A、2026-11-12">去看板查看</button>
+        <button class="btn" type="button" data-toast="实现后将跳转评论搜索并带上商品与日期">去评论检索</button>
+      </div>
+    </div>`;
+
+  const threads = {
+    why: {
+      q: '为什么精华A 风险最高',
+      time: '22:41',
+      html: `
+        <div class="msg__tags">
+          <span class="risk risk--high">风险：高</span>
+          <span class="el-tag el-tag--plain el-tag--info">演示护肤精华A</span>
+        </div>
+        <div class="sec"><div class="sec__label">结论</div><div class="sec__body"><p>2026-11-12 需要优先关注的是演示护肤精华A。该日 30 条评论中差评 18 条，差评率 60%，PSI 为 -33.33，已达到差评率 40%、样本不少于 20 的预警线，因此在当日研判中列为风险最高。</p></div></div>
+        <div class="sec"><div class="sec__label">证据</div><div class="sec__body"><ul>
+          <li>评论 30、差评 18、好评 9、中评 3，差评率 60%。</li>
+          <li>PSI = (9 − 18) / (9 + 18) × 100 ≈ -33.33，不含中评，已进入明显负向区间。</li>
+          <li>18 条差评分散在 9 个负向标签上，各 2 条、各占 11.11%，不能归为单一原因。</li>
+          <li>其中使用耐受负向 2 条（刺痛、泛红并已停用）属于安全类，即使条数未到 3 条门槛，出现即按 P0 处理。</li>
+        </ul></div></div>
+        <div class="sec"><div class="sec__label">影响</div><div class="sec__body"><p>差评率已明显高于预警线。若耐受类差评继续出现，可能扩大为批次级风险；包装渗漏与功效预期问题同时存在，会持续拉低 PSI。与 11-11 相比指标持平，说明这是持续高风险，而不是单日骤变。</p></div></div>
+        <div class="sec"><div class="sec__label">建议</div><div class="sec__body"><ul>
+          <li>立即处理（24 小时内）：P0 · 客服，回访刺痛、泛红用户；P0 · 品控，核查批次留样与配方说明。</li>
+          <li>短期优化（1～2 周）：P1 · 品控，改进包装密封；P1 · 商品详情，重写功效描述。</li>
+          <li>持续观察：P1 · 运营，3 天内将差评率回落到 40% 以下。</li>
+        </ul></div></div>
+        <div class="footnote">统计日期 2026-11-12 · 模拟数据 · PSI 不含中评。AI 研判，仅供参考，不替代人工决策。客服只是执行部门之一。</div>
+        ${echoBlock}`
+    },
+    wow: {
+      q: '和前一天比呢',
+      time: '21:18',
+      html: `
+        <div class="msg__tags">
+          <span class="risk risk--high">风险：高</span>
+          <span class="el-tag el-tag--plain el-tag--info">环比持平</span>
+        </div>
+        <div class="sec"><div class="sec__label">结论</div><div class="sec__body"><p>演示护肤精华A 在 2026-11-12 与前一日 2026-11-11 相比，评论量、差评率、PSI 均持平，不是突然恶化，而是高风险状态在持续。</p></div></div>
+        <div class="sec"><div class="sec__label">证据</div><div class="sec__body"><ul>
+          <li>2026-11-12：评论 30、好评 9、中评 3、差评 18，差评率 60%，PSI -33.33。</li>
+          <li>2026-11-11：同样为评论 30、好评 9、中评 3、差评 18，差评率 60%，PSI -33.33。环比为 0。</li>
+          <li>两日均达到差评率 40%、样本不少于 20 的预警线。</li>
+        </ul></div></div>
+        <div class="sec"><div class="sec__label">影响</div><div class="sec__body"><p>持平并不等于风险解除。连续两日差评率停在 60%，说明问题没有自行回落，回访与批次核查仍应按立即处理推进，并用 3 天观察窗确认是否降到 40% 以下。</p></div></div>
+        <div class="sec"><div class="sec__label">建议</div><div class="sec__body"><p>动作优先级不变：先由客服回访耐受类用户、品控核查批次；再处理包装密封与详情页功效表述；运营盯 3 日差评率。</p></div></div>
+        <div class="footnote">统计日期 2026-11-12，对比日 2026-11-11 · 模拟数据。AI 研判，仅供参考。</div>
+        ${echoBlock}`
+    },
+    action: {
+      q: '哪个动作最先做',
+      time: '22:42',
+      html: `
+        <div class="msg__tags">
+          <span class="risk risk--high">风险：高</span>
+          <span class="el-tag el-tag--plain el-tag--danger">优先 P0</span>
+        </div>
+        <div class="sec"><div class="sec__label">结论</div><div class="sec__body"><p>最先做的是两条立即处理、优先级 P0 的动作，且应并行：客服 24 小时内回访刺痛、泛红用户；品控核查相关批次留样与配方说明。客服只是执行部门之一，不能只做回访、不做批次核查。</p></div></div>
+        <div class="sec"><div class="sec__label">证据</div><div class="sec__body"><ul>
+          <li>使用耐受负向 2 条，原文为主诉刺痛、泛红并已停止使用。安全类出现即 P0，不需要等到单标签满 3 条或占比 20%。</li>
+          <li>当日差评率 60% 已超过预警线 40%，样本 30 ≥ 20。</li>
+          <li>规则库截断后，立即层名额已被这两条 P0 占满；包装退换等立即动作未入选，改由短期层处理密封改善。</li>
+        </ul></div></div>
+        <div class="sec"><div class="sec__label">影响</div><div class="sec__body"><p>若先做包装或详情页改写而推迟回访与批次核查，安全类差评可能继续出现，3 天观察目标（差评率回落到 40% 以下）也更难达成。</p></div></div>
+        <div class="sec"><div class="sec__label">建议</div><div class="sec__body"><ol>
+          <li>立即（24 小时内）：P0 · 客服，回访并优先退换，不做医疗诊断；P0 · 品控，核查留样，是否暂停出货由人工决定。</li>
+          <li>随后 1～2 周：P1 · 品控改进包装密封；P1 · 商品详情重写功效描述。</li>
+          <li>同步观察：P1 · 运营连续 3 天盯差评率与耐受 / 包装 / 保湿负向条数。</li>
+        </ol></div></div>
+        <div class="footnote">统计日期 2026-11-12 · 动作来自规则库，模型不得自创。AI 建议，仅供参考，不替代人工决策。</div>
+        ${echoBlock}`
+    }
+  };
+
+  let currentThread = 'why';
+  let miniCharts = [];
+
+  function renderThread(id, keepScroll) {
+    const t = threads[id] || threads.why;
+    currentThread = id;
+    document.querySelectorAll('.hist-item').forEach((el) => el.classList.toggle('is-active', el.dataset.thread === id));
+    document.querySelectorAll('.chip').forEach((el) => el.classList.toggle('is-active', el.dataset.thread === id));
+    stream.innerHTML =
+      '<div class="msg msg--user"><div><div class="msg__bubble">' + t.q + '</div><div class="msg__time">' + t.time + '</div></div></div>' +
+      '<div class="msg msg--ai"><div class="msg__avatar">研</div><div class="msg__card">' + t.html + '</div></div>';
+    if (!keepScroll) stream.scrollTop = 0;
+    requestAnimationFrame(drawMiniCharts);
+  }
+
+  function drawMiniCharts() {
+    miniCharts.forEach((c) => { try { c.dispose(); } catch (e) {} });
+    miniCharts = [];
+    if (typeof echarts === 'undefined') return;
+    const tagsEl = document.getElementById('chartTags');
+    const trendEl = document.getElementById('chartTrendMini');
+    if (tagsEl) {
+      const c = echarts.init(tagsEl);
+      c.setOption({animation:false,
+        grid: { left: 72, right: 16, top: 8, bottom: 16 },
+        xAxis: { type: 'value', max: 4, splitNumber: 2, axisLabel: { fontSize: 10, color: '#9ca3af' }, splitLine: { lineStyle: { color: '#f0f3f9' } } },
+        yAxis: {
+          type: 'category',
+          data: ['品牌信任','价格','气味','肤感','售后','物流','保湿','包装','使用耐受'].reverse(),
+          axisLabel: { fontSize: 10, color: '#4b5563' },
+          axisLine: { show: false }, axisTick: { show: false }
+        },
+        series: [{ type: 'bar', data: [2,2,2,2,2,2,2,2,2], barWidth: 8, itemStyle: { color: '#ef4444', borderRadius: [0, 3, 3, 0] } }]
+      });
+      miniCharts.push(c);
+    }
+    if (trendEl) {
+      const c = echarts.init(trendEl);
+      c.setOption({animation:false,
+        grid: { left: 36, right: 12, top: 16, bottom: 24 },
+        xAxis: {
+          type: 'category',
+          data: ['11-06','11-07','11-08','11-09','11-10','11-11','11-12'],
+          axisLabel: { fontSize: 10, color: '#9ca3af' },
+          axisLine: { lineStyle: { color: '#e6e9f0' } }, axisTick: { show: false }
+        },
+        yAxis: { type: 'value', min: 0, max: 100, axisLabel: { fontSize: 10, color: '#9ca3af', formatter: '{value}%' }, splitLine: { lineStyle: { color: '#f0f3f9' } } },
+        series: [{
+          type: 'line',
+          data: [58, 61, 55, 62, 59, 60, 60],
+          symbol: 'circle', symbolSize: 6,
+          lineStyle: { color: '#ef4444', width: 2 },
+          itemStyle: { color: '#ef4444' },
+          areaStyle: { color: 'rgba(239,68,68,0.08)' },
+          markLine: { silent: true, symbol: 'none', data: [{ yAxis: 40, label: { formatter: '预警 40%', fontSize: 10, color: '#b45309' }, lineStyle: { type: 'dashed', color: '#f59e0b' } }] }
+        }]
+      });
+      miniCharts.push(c);
+    }
+  }
+
+  let dashChart = null;
+  function drawDashTrend() {
+    const el = document.getElementById('dashTrend');
+    if (!el || typeof echarts === 'undefined') return;
+    if (!dashChart) dashChart = echarts.init(el);
+    dashChart.setOption({animation:false,
+      tooltip: { trigger: 'axis' },
+      legend: { data: ['评论量', 'PSI'], top: 0, textStyle: { fontSize: 12, color: '#4b5563' } },
+      grid: { left: 48, right: 48, top: 36, bottom: 48 },
+      xAxis: {
+        type: 'category',
+        data: ['10-12至10-18\n（不足一周）', '10-19至10-25', '10-26至11-01', '11-02至11-08', '11-09至11-13\n（不足一周）'],
+        axisLabel: { fontSize: 11, color: '#6b7280', lineHeight: 14 }
+      },
+      yAxis: [
+        { type: 'value', name: '条', splitNumber: 4, min: 0, max: 1500, axisLabel: { color: '#9ca3af' }, splitLine: { lineStyle: { color: '#f0f3f9' } } },
+        { type: 'value', name: 'PSI', min: -100, max: 100, splitNumber: 4, axisLabel: { color: '#9ca3af' }, splitLine: { show: false } }
+      ],
+      series: [
+        { name: '评论量', type: 'bar', barMaxWidth: 28, data: [700, 1250, 1250, 1250, 900], itemStyle: { color: '#3b82f6' } },
+        { name: 'PSI', type: 'line', yAxisIndex: 1, symbol: 'circle', symbolSize: 6, data: [68, 70, 69, 66, 61], itemStyle: { color: '#14b8a6' }, lineStyle: { color: '#14b8a6', width: 2 } }
+      ]
+    });
+  }
+
+  function resizeCharts() {
+    if (dashChart) dashChart.resize();
+    miniCharts.forEach((c) => c.resize());
+  }
+  window.addEventListener('resize', resizeCharts);
+
+  /* 看板趋势图用的周评论量、PSI 来自现有看板上的示意复刻，不是精华A 11-12 的依据，仅作原看板背景。 */
+
+  function openFollowup(thread) {
+    if (thread) currentThread = thread;
+    setScene('followup');
+  }
+  function closeFollowup() {
+    const back = body.getAttribute('data-scene') === 'followup' ? 'dashboard' : body.getAttribute('data-scene');
+    setScene('dashboard');
+  }
+  function openDrawer() { setScene('drawer'); }
+  function closeDrawer() { setScene('dashboard'); }
+
+  document.querySelectorAll('.preview-tab').forEach((btn) => {
+    btn.addEventListener('click', () => setScene(btn.dataset.scene));
+  });
+  document.querySelectorAll('[data-scene]').forEach((el) => {
+    if (el.classList.contains('preview-tab') || el.classList.contains('eagle-menu__item')) {
+      el.addEventListener('click', (e) => {
+        if (el.dataset.scene) {
+          e.preventDefault();
+          setScene(el.dataset.scene);
+        }
+      });
+    }
+  });
+  document.querySelectorAll('[data-toast]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (!el.dataset.scene) {
+        e.preventDefault();
+        toast(el.dataset.toast);
+      }
+    });
+  });
+
+  document.getElementById('fab').addEventListener('click', () => openFollowup(currentThread));
+  document.getElementById('btnClose').addEventListener('click', closeFollowup);
+  document.getElementById('overlay').addEventListener('click', (e) => { if (e.target.id === 'overlay') closeFollowup(); });
+  document.getElementById('btnAskBrief').addEventListener('click', () => openFollowup('why'));
+  document.getElementById('btnDrawerAsk').addEventListener('click', () => openFollowup('why'));
+  document.getElementById('btnFullAsk').addEventListener('click', () => { body.classList.remove('is-full'); openFollowup('why'); });
+  document.getElementById('btnFullBrief').addEventListener('click', () => body.classList.add('is-full'));
+  document.getElementById('btnCloseFull').addEventListener('click', () => body.classList.remove('is-full'));
+  document.getElementById('btnFullClose2').addEventListener('click', () => body.classList.remove('is-full'));
+  document.getElementById('fullMask').addEventListener('click', (e) => { if (e.target.id === 'fullMask') body.classList.remove('is-full'); });
+  document.getElementById('btnCloseDrawer').addEventListener('click', closeDrawer);
+  document.getElementById('drawerMask').addEventListener('click', closeDrawer);
+  document.getElementById('btnRowInterpret').addEventListener('click', openDrawer);
+  document.querySelectorAll('[data-interpret]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const kind = btn.dataset.interpret;
+      if (kind === 'alert') { openDrawer(); return; }
+      toast('图表解读可在实现后就地展开。本预览的完整抽屉演示请看「预警页：AI 解读」。');
+    });
+  });
+
+  document.querySelectorAll('.hist-item, .chip').forEach((el) => {
+    el.addEventListener('click', () => {
+      if (el.dataset.thread) renderThread(el.dataset.thread);
+    });
+  });
+  document.getElementById('btnNew').addEventListener('click', () => {
+    stream.innerHTML = '<div style="max-width:480px;margin:36px auto 0;text-align:center;color:#6b7280;"><h3 style="margin:0 0 8px;font-size:15px;color:#1f2937;">追问这条研判</h3><p style="margin:0;font-size:13px;line-height:1.7;">当前上下文是 2026-11-12 今日舆情研判。可以从下方快捷问题开始，或输入你要深挖的一点。</p></div>';
+    currentThread = '';
+    document.querySelectorAll('.hist-item,.chip').forEach((x) => x.classList.remove('is-active'));
+    input.focus();
+  });
+  function sendPreview() {
+    const text = (input.value || '').trim();
+    if (!text) { toast('请先输入要追问的内容'); return; }
+    const map = { '为什么精华A 风险最高': 'why', '和前一天比呢': 'wow', '哪个动作最先做': 'action' };
+    const id = map[text];
+    if (id) { input.value = ''; renderThread(id); return; }
+    toast('静态预览仅内置三条追问，不会请求接口');
+  }
+  document.getElementById('btnSend').addEventListener('click', sendPreview);
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendPreview(); }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (body.classList.contains('is-full')) { body.classList.remove('is-full'); return; }
+      if (body.classList.contains('is-open')) { closeFollowup(); return; }
+      if (body.classList.contains('is-drawer')) { closeDrawer(); }
+    }
+  });
+
+  window.addEventListener('hashchange', () => {
+    const h = (location.hash || '').replace(/^#/, '').split('&')[0];
+    if (['dashboard', 'drawer', 'followup'].includes(h)) setScene(h, false);
+  });
+
+  const start = parseStart();
+  setScene(start, false);
+  renderThread('why', true);
+  drawDashTrend();
+  setTimeout(() => { drawDashTrend(); resizeCharts(); document.documentElement.dataset.ready = '1'; window.__previewReady = true; }, 80);
+  setTimeout(() => { drawDashTrend(); resizeCharts(); }, 400);
+})();
+</script>
+</body>
+</html>

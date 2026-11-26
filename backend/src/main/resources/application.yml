@@ -1,0 +1,511 @@
+server:
+  port: 8080
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+
+spring:
+  application:
+    name: eagle-mvp
+  # 日报正文用 mongodb-driver-sync 直连；不启用 Boot 的 Mongo 自动配置，
+  # 避免本地没有 MongoDB 时启动就失败（生产配 eagle.report.mongodb-uri 即可）
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.mongo.MongoAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.mongo.MongoDataAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.mongo.MongoRepositoriesAutoConfiguration
+  datasource:
+    url: jdbc:h2:file:./data/eagle-beauty;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.H2Dialect
+        format_sql: false
+    show-sql: false
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: GMT+8
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+  cache:
+    type: caffeine
+    caffeine:
+      spec: maximumSize=1000,expireAfterWrite=60s
+
+eagle:
+  frontend:
+    # 前端构建产物目录（相对后端运行目录），用于「一个 jar 跑全站」
+    dist-path: ../frontend/dist
+  seed:
+    enabled: false
+    # 评论数据集（相对启动目录），找不到时用 csv-fallback 兜底
+    csv-path: data/online_shopping_10_cats.csv
+    csv-fallback: G:\Employment_Project\小米电商鹰眼监控系统\mvp\data\online_shopping_10_cats.csv
+  # 员工看板「快速增长问题」判定阈值 —— 未确认项集中在此，便于后续调整
+  growth:
+    min-delta: 10
+    min-growth: 50
+    min-sample: 20
+  beauty-demo:
+    enabled: true
+    resource-dir: demo/beauty
+  # 演示环境的写操作闸门：评论删除 / 导入回滚 / 索引重建与重放都要求管理员口令，
+  # 共享环境可置 write-enabled=false 直接收口。
+  demo:
+    # 演示模式总开关：唯一作用是「没显式配口令时，是否回落到内置演示口令 eagle-demo-admin」。
+    # 默认 false —— 生产不配 EAGLE_DEMO_ADMIN_TOKEN 就等于关闭管理员通道（fail-closed），
+    # 不会因为代码里留了个默认值就被人用公开口令写库。演示机设 EAGLE_DEMO_ENABLED=true，
+    # 或直接传 EAGLE_DEMO_ADMIN_TOKEN（推荐，口令不进代码）。
+    enabled: ${EAGLE_DEMO_ENABLED:false}
+    write-enabled: ${EAGLE_DEMO_WRITE_ENABLED:true}
+    # 管理员口令：只从环境变量注入，默认空。空 + demo.enabled=false ⇒ 管理员通道关闭。
+    admin-token: ${EAGLE_DEMO_ADMIN_TOKEN:}
+  alert:
+    scan-interval-ms: -1
+    auto-scan: false
+  # ---------------------------------------------------------------- L6 共享查询与指标内核
+  # 口径与预算在这里定死，代码里不写常量：改窗口/索引前缀/样本阈值不需要重新编译。
+  query:
+    # 未传 datasetKey 时的默认数据集；生产应改成按账号解析，不信任前端
+    dataset-key: ${EAGLE_QUERY_DATASET_KEY:ds:美妆:official}
+    # 授权数据集白名单：不在名单内的查询直接 403
+    allowed-dataset-keys: ${EAGLE_QUERY_ALLOWED_DATASETS:ds:美妆:official,ds:美妆:demo,ds:美妆:nlp-test}
+    # 月度索引视图：真实索引 = <index-prefix>[-sandbox]-yyyyMM（Asia/Shanghai）
+    # 生产旧链路（eagle-mvp-reviews-v1）切读时把 monthly-index 设为 false，走 read-alias
+    index-prefix: ${EAGLE_QUERY_INDEX_PREFIX:eagle-mvp-reviews-official-v2}
+    read-alias: ${EAGLE_QUERY_READ_ALIAS:eagle-mvp-reviews-official}
+    sandbox: ${EAGLE_QUERY_SANDBOX:true}
+    monthly-index: ${EAGLE_QUERY_MONTHLY_INDEX:true}
+    # 默认最近 7 个完整自然日，不含今天（今天还在写入，纳入会让差评率抖动）
+    default-window-days: ${EAGLE_QUERY_DEFAULT_WINDOW_DAYS:7}
+    max-range-days: ${EAGLE_QUERY_MAX_RANGE_DAYS:92}
+    page-size: ${EAGLE_QUERY_PAGE_SIZE:50}
+    max-page-size: ${EAGLE_QUERY_MAX_PAGE_SIZE:200}
+    # from+size 超过它就切 search_after + PIT
+    deep-page-threshold: ${EAGLE_QUERY_DEEP_PAGE_THRESHOLD:1000}
+    pit-keep-alive: ${EAGLE_QUERY_PIT_KEEP_ALIVE:1m}
+    max-concurrency: ${EAGLE_QUERY_MAX_CONCURRENCY:4}
+    max-retries: ${EAGLE_QUERY_MAX_RETRIES:2}
+    max-evidence: ${EAGLE_QUERY_MAX_EVIDENCE:500}
+    alias-entity-types: PRODUCT,SKU,ALIAS,SPU,SERIES
+    # PENDING_VERIFY：dim_product 只有 sku/title/status，没有 spu/series 列。
+    # 系列/SPU 只能来自 cfg_source_id_map 的已确认别名与这里的已确认分组；缺失一律报「不存在」，不按前缀猜。
+    series:
+      "星耀系列": ["7001", "7003"]
+  metrics:
+    # PENDING_VERIFY：三项阈值均未与业务确认，改动只影响后续判定（版本随结论记录）
+    min-sample: ${EAGLE_METRICS_MIN_SAMPLE:20}
+    coverage-threshold: ${EAGLE_METRICS_COVERAGE_THRESHOLD:0.6}
+    min-delta: ${EAGLE_METRICS_MIN_DELTA:2.0}
+    policy-version: ${EAGLE_METRICS_POLICY_VERSION:metric-policy-v1}
+    tag-top-limit: ${EAGLE_METRICS_TAG_TOP_LIMIT:5}
+    trend-max-days: ${EAGLE_METRICS_TREND_MAX_DAYS:92}
+    tag-bucket-limit: ${EAGLE_METRICS_TAG_BUCKET_LIMIT:50}
+  # ---------------------------------------------------------------- 采集层 V3
+  # 默认关闭：现有 MOCK 采集 / 美妆演示链路完全不受影响。
+  # 打开后才有 /api/collect/batches 入口、员工消费者、Outbox 派发与 Hive 原始归档。
+  # 运行参数与业务代码分开；密钥一律走环境变量，不写进仓库。
+  collect:
+    v3:
+      enabled: ${EAGLE_COLLECT_V3_ENABLED:false}
+      scheduler-enabled: ${EAGLE_COLLECT_V3_SCHEDULER_ENABLED:false}
+      scheduler-interval-ms: ${EAGLE_COLLECT_V3_SCHEDULER_INTERVAL_MS:60000}
+      max-items-limit: ${EAGLE_COLLECT_V3_MAX_ITEMS:200}
+      max-tasks-per-batch: ${EAGLE_COLLECT_V3_MAX_TASKS:20}
+      allowed-hosts: ${EAGLE_COLLECT_V3_ALLOWED_HOSTS:127.0.0.1,localhost}
+      demo-source-enabled: ${EAGLE_COLLECT_V3_DEMO_SOURCE:false}
+      default-source-name: demo
+      # 平台 → 受控数据源名，逐条写「平台=数据源名」，例如：
+      #   platform-sources:
+      #     - 京东=jd
+      # 没有映射的平台在触发时直接报配置错误，不会退回 default-source-name —— demo 源不能冒充正式数据源。
+      # 用列表而不是 map：中文平台名做 key 在 Spring 配置名规则里不合法，会启动即绑定失败。
+      # 未映射平台是否允许退回 default-source-name。只给本地演示用，默认关闭。
+      allow-default-source-fallback: ${EAGLE_COLLECT_V3_ALLOW_DEFAULT_SOURCE_FALLBACK:false}
+      # 受控数据源：来源名 → 允许的目标前缀 + 目标模板。目标必须以 base-url 开头。
+      sources:
+        demo:
+          source: HTTP
+          base-url: ${EAGLE_COLLECT_V3_DEMO_BASE:http://127.0.0.1:8080/api/collect/demo-source/reviews}
+          target-template: ${EAGLE_COLLECT_V3_DEMO_BASE:http://127.0.0.1:8080/api/collect/demo-source/reviews}?sku={sku}
+        # 按日抓取源：范围规划把 {date} 填成业务日，mode=auto 由控制面按「商品|日期」决定行为
+        demo-daily:
+          source: HTTP
+          base-url: ${EAGLE_COLLECT_V3_DEMO_BASE:http://127.0.0.1:8080/api/collect/demo-source/reviews}
+          target-template: ${EAGLE_COLLECT_V3_DEMO_BASE:http://127.0.0.1:8080/api/collect/demo-source/reviews}?sku={sku}&date={date}&mode=auto
+      # 任务总截止（秒）：超过它仍未终结的任务由老板侧对账收敛为失败。
+      # 员工结果永远送不回来（Broker 长期不可用、员工崩溃不重启）时，靠它让批次收尾。
+      task-deadline-seconds: ${EAGLE_COLLECT_V3_TASK_DEADLINE_SECONDS:300}
+      # 老板侧对账：补写缺失的后继事件/批次汇总，并按截止时间收敛超时任务
+      reconcile-enabled: ${EAGLE_COLLECT_V3_RECONCILE_ENABLED:true}
+      # 任务恢复：员工崩溃后执行租约过期，或任务派发后长期无人领取，重新派发一次。
+      # 关掉它，「员工领取后退出」就只能等截止时间判失败。
+      recovery-enabled: ${EAGLE_COLLECT_V3_RECOVERY_ENABLED:true}
+      # 每轮恢复最多处理条数（两类信号合计），防止积压把扫描线程打满
+      recovery-max-per-round: ${EAGLE_COLLECT_V3_RECOVERY_MAX:20}
+      # 连续水位：约定采集起点，水位初始值 = 起点前一天。留空按当天算。
+      watermark-base-date: ${EAGLE_COLLECT_V3_WATERMARK_BASE:}
+      reconcile-interval-ms: ${EAGLE_COLLECT_V3_RECONCILE_INTERVAL_MS:30000}
+      # 归档台账：领取租约（秒）与单单元最大尝试次数
+      archive:
+        claim-seconds: ${EAGLE_COLLECT_V3_ARCHIVE_CLAIM_SECONDS:120}
+        max-attempts: ${EAGLE_COLLECT_V3_ARCHIVE_MAX_ATTEMPTS:5}
+      http:
+        connect-timeout-ms: ${EAGLE_COLLECT_V3_CONNECT_TIMEOUT_MS:3000}
+        read-timeout-ms: ${EAGLE_COLLECT_V3_READ_TIMEOUT_MS:5000}
+        max-pages: ${EAGLE_COLLECT_V3_MAX_PAGES:3}
+      outbox:
+        max-attempts: ${EAGLE_COLLECT_V3_OUTBOX_MAX_ATTEMPTS:5}
+        retry-delay-seconds: 5
+        dispatch-interval-ms: 3000
+        batch-size: 20
+      employee:
+        consumer-threads: ${EAGLE_COLLECT_V3_CONSUMER_THREADS:2}
+        lease-seconds: 120
+        result-max-attempts: 5
+        result-retry-delay-seconds: 5
+        result-dispatch-interval-ms: 3000
+      rocketmq:
+        name-server: ${EAGLE_ROCKETMQ_NAMESRV:127.0.0.1:9876}
+        producer-group: voicemind-collect-v3-producer
+        consumers-enabled: ${EAGLE_COLLECT_V3_CONSUMERS:true}
+        max-reconsume-times: 5
+      hive:
+        enabled: ${EAGLE_HIVE_ENABLED:true}
+        url: ${EAGLE_HIVE_URL:jdbc:hive2://127.0.0.1:10000/default}
+        user: ${EAGLE_HIVE_USER:hive}
+        password: ${EAGLE_HIVE_PASSWORD:}
+        database: ${EAGLE_HIVE_DATABASE:voicemind_collect}
+        # 行数回查（COUNT 聚合）默认关闭：本机 Hive 走 Tez，聚合要起作业，冷启动几十秒，
+        # 放在消息消费链路里会拖住消费线程。默认只做存在性校验（SELECT 1 ... LIMIT 1），
+        # 行数与内容在验收 SQL 里核对；需要严格回查时打开它。
+        verify: ${EAGLE_HIVE_VERIFY:false}
+        statement-timeout-seconds: 180
+        connect-timeout-ms: 5000
+        # 单次 Hive 调用的等待上限（秒）。hive-jdbc 的 Thrift socket 不认 query timeout，
+        # 由应用侧 HiveCallGuard 兜住：超时中断并关闭连接，消费线程继续处理别的任务。
+        call-timeout-seconds: ${EAGLE_HIVE_CALL_TIMEOUT_SECONDS:60}
+  # 智能日报 V2：后台任务化生成（数据就绪 -> Java 快照 -> 模型解读 -> 四类校验 -> 版本发布）
+  # 默认开启新入口，定时提交默认关闭：演示环境没有上游批次，天天自动跑只会刷等待超时。
+  # ---------------------------------------------------------------- ES 统一取数
+  # 前四层：NLP 调度（百度初判 -> DeepSeek 复核 -> 发布）。表结构见 db/nlp-mysql-20261125.sql
+  nlp:
+    # 总开关：默认关闭，开启后才会跑定时调度
+    enabled: ${EAGLE_NLP_ENABLED:false}
+    dispatch-interval-ms: ${EAGLE_NLP_DISPATCH_INTERVAL_MS:60000}
+    max-tasks-per-round: ${EAGLE_NLP_MAX_TASKS:20}
+    gov-database: ${EAGLE_NLP_GOV_DB:voicemind_gov}
+    gov-table: ${EAGLE_NLP_GOV_TABLE:gov_comment}
+    hive-url: ${EAGLE_HIVE_URL:jdbc:hive2://127.0.0.1:10000/default}
+    hive-timeout-seconds: ${EAGLE_NLP_HIVE_TIMEOUT_SECONDS:20}
+    # 调试阈值：百度真实返回后用样本校准，不写死
+    min-confidence: ${EAGLE_NLP_MIN_CONFIDENCE:0.75}
+    # 百度未申请期间默认关闭：关闭时任务停 WAITING_BAIDU，绝不写成中性或空标签
+    baidu:
+      enabled: ${EAGLE_NLP_BAIDU_ENABLED:false}
+      api-key: ${EAGLE_NLP_BAIDU_API_KEY:}
+      secret-key: ${EAGLE_NLP_BAIDU_SECRET_KEY:}
+      base-url: ${EAGLE_NLP_BAIDU_BASE_URL:https://aip.baidubce.com}
+      timeout-ms: ${EAGLE_NLP_BAIDU_TIMEOUT_MS:5000}
+      max-retries: ${EAGLE_NLP_BAIDU_MAX_RETRIES:2}
+      qps: ${EAGLE_NLP_BAIDU_QPS:2}
+    review:
+      max-tokens: ${EAGLE_NLP_REVIEW_MAX_TOKENS:900}
+      timeout-seconds: ${EAGLE_NLP_REVIEW_TIMEOUT_SECONDS:40}
+      prompt-version: nlp-review-v1
+    publish:
+      # 隔离数据集：不污染 ds:美妆:demo 的正式统计口径
+      dataset-key: ${EAGLE_NLP_DATASET_KEY:ds:美妆:nlp-test}
+      mongodb-uri: ${EAGLE_REPORT_MONGODB_URI:}
+      mongodb-database: ${EAGLE_REPORT_MONGODB_DATABASE:eagle}
+      mongodb-collection: ${EAGLE_NLP_MONGODB_COLLECTION:nlp_result_docs}
+      batch-no-prefix: ${EAGLE_NLP_BATCH_PREFIX:NLP}
+    # 第五层：官方 NLP 正式结果通道（open-api 接收 -> Mongo 真源 -> 投影 ES）。
+    # 默认关闭，且 api-keys 为空时拒绝所有请求（fail-closed），绝不默认放行。
+    official:
+      enabled: ${EAGLE_OFFICIAL_NLP_ENABLED:false}
+      # 固定形状 ds:<industry>:official；旧导入入口会拒绝写这个前缀
+      dataset-key: ${EAGLE_OFFICIAL_NLP_DATASET:ds:美妆:official}
+      industry: ${EAGLE_OFFICIAL_NLP_INDUSTRY:美妆}
+      batch-max-items: ${EAGLE_OFFICIAL_NLP_BATCH_MAX:500}
+      lease-seconds: ${EAGLE_OFFICIAL_NLP_LEASE_SECONDS:120}
+      max-attempts: ${EAGLE_OFFICIAL_NLP_MAX_ATTEMPTS:6}
+      retry-backoff-seconds: ${EAGLE_OFFICIAL_NLP_RETRY_BACKOFF:15}
+      # 连接串与 report / nlp.publish 同源，避免多一套密钥
+      mongodb-uri: ${EAGLE_OFFICIAL_MONGODB_URI:}
+      mongodb-database: ${EAGLE_REPORT_MONGODB_DATABASE:eagle}
+      mongodb-collection: ${EAGLE_OFFICIAL_MONGODB_COLLECTION:official_nlp_docs}
+      api-keys: ${EAGLE_OFFICIAL_NLP_API_KEYS:}
+      ingest-retry-warn: ${EAGLE_OFFICIAL_NLP_RETRY_WARN:3}
+      # 5B：Mongo → MQ → ES Bulk 投影 + 月度对账。通道总开关沿用上面的 enabled。
+      projection:
+        # 单条通知最多合并/投影多少个 commentKey（与 ES 批大小一致，防止一条消息拖死批次）
+        projection-batch-size: ${EAGLE_OFFICIAL_PROJECTION_BATCH:500}
+        merge-max-keys: ${EAGLE_OFFICIAL_PROJECTION_MERGE_KEYS:500}
+        # 租约必须大于一次 Bulk 的最大耗时：进程被杀后最多这么久被别人接管
+        lease-seconds: ${EAGLE_OFFICIAL_PROJECTION_LEASE_SECONDS:120}
+        bulk-retry-rounds: ${EAGLE_OFFICIAL_PROJECTION_BULK_ROUNDS:2}
+        max-attempts: ${EAGLE_OFFICIAL_PROJECTION_MAX_ATTEMPTS:6}
+        retry-backoff-seconds: ${EAGLE_OFFICIAL_PROJECTION_RETRY_BACKOFF:15}
+        scan-interval-ms: ${EAGLE_OFFICIAL_PROJECTION_SCAN_INTERVAL_MS:3000}
+        scan-max-per-round: ${EAGLE_OFFICIAL_PROJECTION_SCAN_MAX:200}
+        # 官方通道专用月度索引（v2 mapping：新增 officialKey/docKind/resultVersion/ingestBatchId/contentDigest）
+        # 绝不能写 eagle-mvp-reviews-v1：旧索引 dynamic:strict 且缺官方字段，必 400
+        index-prefix: ${EAGLE_OFFICIAL_ES_INDEX_PREFIX:eagle-mvp-reviews-official-v2}
+        read-alias: ${EAGLE_OFFICIAL_ES_ALIAS:eagle-mvp-reviews-official}
+        # 默认 true：官方数据先落隔离测试索引/数据集，联调确认后再显式关闭
+        sandbox: ${EAGLE_OFFICIAL_ES_SANDBOX:true}
+        schema-version: 2
+        refresh-after-write: ${EAGLE_ES_REFRESH_AFTER_WRITE:false}
+        # 与采集 topic（voicemind-crawl-result / voicemind-caifeng-v3）完全分开
+        name-server: ${EAGLE_OFFICIAL_MQ_NAMESRV:127.0.0.1:9876}
+        producer-group: ${EAGLE_OFFICIAL_MQ_PRODUCER_GROUP:voicemind-index-project-producer}
+        topic: ${EAGLE_OFFICIAL_MQ_TOPIC:voicemind-index-project}
+        consumer-group: ${EAGLE_OFFICIAL_MQ_CONSUMER_GROUP:voicemind-index-project-v1}
+        # 默认不消费：通道未联调时消息堆在 broker，也不会有人偷写 ES
+        consumers-enabled: ${EAGLE_OFFICIAL_MQ_CONSUMERS:false}
+        consume-threads: ${EAGLE_OFFICIAL_MQ_CONSUME_THREADS:2}
+        max-reconsume-times: ${EAGLE_OFFICIAL_MQ_MAX_RECONSUME:5}
+        # 对账：只读 ES + 只重登状态，绝不自动改 ES
+        reconcile-enabled: ${EAGLE_OFFICIAL_RECONCILE_ENABLED:true}
+        reconcile-auto-compensate: ${EAGLE_OFFICIAL_RECONCILE_AUTO:true}
+        reconcile-limit: ${EAGLE_OFFICIAL_RECONCILE_LIMIT:5000}
+        reconcile-cron: ${EAGLE_OFFICIAL_RECONCILE_CRON:0 20 3 1 * ?}
+
+  search:
+    es:
+      # 总开关：默认关闭，读链路全部走关系库；打开后按 read.* 分批切
+      enabled: ${EAGLE_ES_ENABLED:false}
+      uris: ${EAGLE_ES_URIS:http://localhost:9200}
+      username: ${EAGLE_ES_USERNAME:}
+      password: ${EAGLE_ES_PASSWORD:}
+      # 版本化物理索引 + 读写别名：重建时先建新索引、回填校验通过再切别名
+      index: ${EAGLE_ES_INDEX:eagle-mvp-reviews-v1}
+      alias: ${EAGLE_ES_ALIAS:eagle-mvp-reviews}
+      connect-timeout-ms: ${EAGLE_ES_CONNECT_TIMEOUT_MS:3000}
+      socket-timeout-ms: ${EAGLE_ES_SOCKET_TIMEOUT_MS:15000}
+      refresh-after-write: ${EAGLE_ES_REFRESH_AFTER_WRITE:false}
+      sync-batch-size: ${EAGLE_ES_SYNC_BATCH_SIZE:500}
+      sync-interval-ms: ${EAGLE_ES_SYNC_INTERVAL_MS:5000}
+      sync-max-attempts: ${EAGLE_ES_SYNC_MAX_ATTEMPTS:5}
+      sync-retry-delay-seconds: ${EAGLE_ES_SYNC_RETRY_DELAY_SECONDS:20}
+      schema-version: ${EAGLE_ES_SCHEMA_VERSION:1}
+      # 旧请求（未带 datasetKey）兜底的数据集：服务端确定，不信任前端
+      default-dataset-key: ${EAGLE_ES_DEFAULT_DATASET_KEY:ds:美妆:demo}
+      # 读索引覆盖（留空=读上面的别名）。搜索页要与看板证据同源时必须指到同一索引族，
+      # 否则 v1 同步索引和 official 投影索引会给出两个总数。
+      read-index: ${EAGLE_ES_READ_INDEX:}
+      # 分批切换：search → statistics → ai → report → warning
+      read:
+        search: ${EAGLE_ES_READ_SEARCH:false}
+        statistics: ${EAGLE_ES_READ_STATISTICS:false}
+        ai: ${EAGLE_ES_READ_AI:false}
+        report: ${EAGLE_ES_READ_REPORT:false}
+        warning: ${EAGLE_ES_READ_WARNING:false}
+
+  report:
+    enabled: ${EAGLE_REPORT_ENABLED:true}
+    scheduler-enabled: ${EAGLE_REPORT_SCHEDULER_ENABLED:false}
+    # 允许提交的报告范围（数据集维度）。留空=只允许当前数据集的 user/demo/official 三个域，
+    # 不传 scopeKey 时行为与以前完全一致；显式列出才放行官方/其它已授权数据集。
+    allowed-scope-keys:
+      - ds:美妆:official
+      - ds:美妆:demo
+      - ds:美妆:user
+      - ds:default:user
+      - ds:default:demo
+    # ---------------------------------------------------------------- 报告读取鉴权
+    # 正文 / 版本列表 / PDF 预览 / 下载 / 文件补偿统一走 ReportAccessGuard。
+    # 默认 fail-closed：不做身份和范围配置 = 除管理员口令外谁都读不到，绝不会「谁填个名字就能看」。
+    access:
+      # true=必须出示可核实身份（管理员口令 / 网关头 / 白名单内的 X-User）。
+      # 只有完全离线的本机演示才建议临时置 false，此时匿名可读全部报告。
+      require-auth: ${EAGLE_REPORT_ACCESS_REQUIRE_AUTH:true}
+      # 允许读取报告的自报身份（X-User / X-Authenticated-User），逗号分隔。
+      # 默认空 = 拒绝所有自报身份；不再支持 * 通配（旧默认 * 等于没有鉴权）。
+      # 例：EAGLE_REPORT_ACCESS_USERS=demo,ops-zhang
+      users: ${EAGLE_REPORT_ACCESS_USERS:}
+      # 调用者可读的数据集键（对象级授权，旧维度），逗号分隔，与上方 allowed-scope-keys 同形。
+      # 仅在「该用户在 grants 里没有条目」时作为回退：只比数据集，不区分单品。
+      # 空且 grants 也为空 = 除管理员口令外一律 403；越权与「版本不存在」都返回 403，不用 404 泄露存在性。
+      # 例：EAGLE_REPORT_ACCESS_SCOPE_KEYS=ds:美妆:demo,ds:美妆:official
+      allowed-scope-keys: ${EAGLE_REPORT_ACCESS_SCOPE_KEYS:}
+      # 用户 → 数据集 + SKU 集合（只读配置，推荐正式环境用它替代上面的一串数据集键）。
+      # 语法：alice=ds:美妆:official|sku:7002,9601;bob=ds:美妆:official|sku:2001
+      #   · 数据集段不带 |sku: 或写 |sku:* = 整个数据集（含全盘与所有单品）
+      #   · 带 |sku: 列表 = 只覆盖列出的单品；同数据集但 SKU 不在列表 → 403，全盘聚合报告 → 403
+      #   · 一个用户可写多个数据集：alice=ds:美妆:official|sku:7002|ds:美妆:user
+      # 判定顺序：先 grant（配了即为权威，不再回退），没有该用户条目才回退 allowed-scope-keys。
+      # 例：EAGLE_REPORT_ACCESS_GRANTS="alice=ds:美妆:official|sku:7002,9601;bob=ds:美妆:official|sku:2001"
+      grants: ${EAGLE_REPORT_ACCESS_GRANTS:}
+      # 报告文件维护者（POST /api/reports/versions/{id}/file/retry 需要），逗号分隔。
+      # 空 = 维护者通道关闭（有管理员口令也不能重建文件）。审计记录操作者/版本/理由/时间。
+      # 例：EAGLE_REPORT_ACCESS_MAINTAINERS=ops-zhang,alice
+      maintainers: ${EAGLE_REPORT_ACCESS_MAINTAINERS:}
+      # 是否信任网关注入的 X-Authenticated-User。
+      # 默认 false。开启后只认该头、忽略客户端自报的 X-User，但仍必须满足 grants/范围。
+      # 前提：网关已剥掉浏览器自带的同名头。应用层无法区分「网关写的」与「客户端写的」同名头，
+      # 所以开启时建议同时打开 require-gateway-proxy；做不到剥离就不要开。
+      trust-gateway-header: ${EAGLE_REPORT_ACCESS_TRUST_GATEWAY:false}
+      # true=要求请求带 X-Forwarded-For / X-Forwarded-Proto / X-Forwarded-Host 之一，
+      # 缺失即视为直连入口，直接 403（防止绕过网关直连后端）。默认 false，避免本地演示被挡。
+      require-gateway-proxy: ${EAGLE_REPORT_ACCESS_REQUIRE_PROXY:false}
+    # 官方数据集（ds:*:official）就用 official_ingest_batch / OfficialReadinessService 判定
+    official-readiness-enabled: ${EAGLE_REPORT_OFFICIAL_READINESS:true}
+    zone: Asia/Shanghai
+    daily-cron: ${EAGLE_REPORT_DAILY_CRON:0 0 7 * * *}
+    tick-ms: ${EAGLE_REPORT_TICK_MS:15000}
+    check-interval-seconds: ${EAGLE_REPORT_CHECK_INTERVAL_SECONDS:20}
+    max-wait-seconds: ${EAGLE_REPORT_MAX_WAIT_SECONDS:900}
+    max-attempts: ${EAGLE_REPORT_MAX_ATTEMPTS:3}
+    retry-delay-seconds: ${EAGLE_REPORT_RETRY_DELAY_SECONDS:45}
+    lease-seconds: ${EAGLE_REPORT_LEASE_SECONDS:180}
+    analysis-timeout-ms: ${EAGLE_REPORT_ANALYSIS_TIMEOUT_MS:30000}
+    analysis-attempts: ${EAGLE_REPORT_ANALYSIS_ATTEMPTS:3}
+    trend-days: ${EAGLE_REPORT_TREND_DAYS:7}
+    # PDF 交付：凭证只从环境变量注入（~/.config/voicemind/oss.env 600），这里不写任何密钥
+    pdf:
+      font-path: ${EAGLE_REPORT_PDF_FONT_PATH:}
+      lease-seconds: ${EAGLE_REPORT_PDF_LEASE_SECONDS:120}
+    oss:
+      enabled: ${EAGLE_REPORT_OSS_ENABLED:false}
+      bucket: ${EAGLE_REPORT_OSS_BUCKET:}
+      region: ${EAGLE_REPORT_OSS_REGION:cn-beijing}
+      endpoint: ${EAGLE_REPORT_OSS_ENDPOINT:https://oss-cn-beijing.aliyuncs.com}
+      prefix: ${EAGLE_REPORT_OSS_PREFIX:reports/}
+      access-key-id: ${OSS_ACCESS_KEY_ID:}
+      access-key-secret: ${OSS_ACCESS_KEY_SECRET:}
+      sign-expiry-seconds: ${EAGLE_REPORT_OSS_SIGN_EXPIRY_SECONDS:300}
+    max-skus: ${EAGLE_REPORT_MAX_SKUS:20}
+    max-evidence: ${EAGLE_REPORT_MAX_EVIDENCE:20}
+    max-tag-buckets: ${EAGLE_REPORT_MAX_TAG_BUCKETS:10}
+    min-sample: ${EAGLE_REPORT_MIN_SAMPLE:20}
+    metric-version: ${EAGLE_REPORT_METRIC_VERSION:report-metrics-v1}
+    # 指标来源：l6=与看板/问答共用 MetricContract 口径（默认）；legacy=旧 MySQL 统计，只在 L6 不可用时显式启用
+    metric-source: ${EAGLE_REPORT_METRIC_SOURCE:l6}
+    # L6 取数失败时是否自动回落 legacy（默认关闭：口径不一致的兜底比没有报告更危险）
+    legacy-fallback-enabled: ${EAGLE_REPORT_LEGACY_FALLBACK:false}
+    notify-enabled: ${EAGLE_REPORT_NOTIFY_ENABLED:true}
+    notify-attempts: ${EAGLE_REPORT_NOTIFY_ATTEMPTS:3}
+    # 通知通道：log=结构化日志（本地默认）；webhook=HTTP 网关，确认 2xx 才记 SENT
+    notify-channel: ${EAGLE_REPORT_NOTIFY_CHANNEL:log}
+    notify-webhook-url: ${EAGLE_REPORT_NOTIFY_WEBHOOK_URL:}
+    notify-timeout-ms: ${EAGLE_REPORT_NOTIFY_TIMEOUT_MS:3000}
+    # 日报专用模型与提示词（留空则沿用 ai.* / 内置模板）；冻结后写进 report_run
+    analysis-model: ${EAGLE_REPORT_ANALYSIS_MODEL:}
+    analysis-temperature: ${EAGLE_REPORT_ANALYSIS_TEMPERATURE:-1}
+    analysis-max-tokens: ${EAGLE_REPORT_ANALYSIS_MAX_TOKENS:0}
+    prompt-version: ${EAGLE_REPORT_PROMPT_VERSION:report-analysis-v1}
+    prompt-system: ${EAGLE_REPORT_PROMPT_SYSTEM:}
+    # 校验阈值：与提示词一起冻结，热更新只影响下一轮
+    delta-flat: ${EAGLE_REPORT_DELTA_FLAT:0.2}
+    rate-tolerance: ${EAGLE_REPORT_RATE_TOLERANCE:0.6}
+    # 就绪模式：demo=本地数据集/导入批次；prod=Spark+NLP+ES 三段探测
+    readiness-mode: ${EAGLE_REPORT_READINESS_MODE:demo}
+    upstream-spark-url: ${EAGLE_REPORT_UPSTREAM_SPARK_URL:}
+    upstream-nlp-url: ${EAGLE_REPORT_UPSTREAM_NLP_URL:}
+    upstream-es-url: ${EAGLE_REPORT_UPSTREAM_ES_URL:}
+    upstream-timeout-ms: ${EAGLE_REPORT_UPSTREAM_TIMEOUT_MS:2000}
+    # 正文存储：rdb=首版（正文在 report_version.payload）；mongo=生产
+    body-store: ${EAGLE_REPORT_BODY_STORE:rdb}
+    mongodb-uri: ${EAGLE_REPORT_MONGODB_URI:}
+    mongodb-database: ${EAGLE_REPORT_MONGODB_DATABASE:eagle}
+    mongodb-collection: ${EAGLE_REPORT_MONGODB_COLLECTION:report_bodies}
+  ai:
+    # 运营建议规则库：打包进 classpath，启动时加载并校验，不入库；改完需重启才生效
+    playbook:
+      location: classpath:ai/action-playbook.yml
+      # true=规则库坏了直接起不来；本地只想先看看板时设 false，此时不给规则化建议
+      strict: ${EAGLE_AI_PLAYBOOK_STRICT:true}
+    # 唯一模型配置入口；密钥只从环境变量读，缺失时应用照常启动、回答走 rule
+    provider: ${EAGLE_AI_PROVIDER:agentscope}
+    base-url: ${EAGLE_AI_BASE_URL:https://api.deepseek.com}
+    endpoint-path: ${EAGLE_AI_ENDPOINT_PATH:/v1/chat/completions}
+    api-key: ${EAGLE_AI_API_KEY:${DEEPSEEK_API_KEY:}}
+    model: ${EAGLE_AI_MODEL:deepseek-chat}
+    # 采样温度与输出上限：Nacos runtime 可热调；这里是未启用 Nacos 时的本地默认值
+    temperature: ${EAGLE_AI_TEMPERATURE:0.0}
+    max-output-tokens: ${EAGLE_AI_MAX_OUTPUT_TOKENS:2048}
+    # 路由智能体开关：默认关闭，关闭时原问答行为完全不变（见 docs/ai-router）。
+    routing:
+      enabled: ${EAGLE_AI_ROUTING_ENABLED:false}
+      budget-ms: ${EAGLE_AI_ROUTING_BUDGET_MS:4000}
+    # 迁移问答链路（来源 xmyy-agent chat 包）：默认关闭；关闭时控制器直接走原引擎。
+    # 打开后仍逐条判断：模型不可用、问法不支持、取数失败都会回落原引擎。
+    migrated-chat:
+      enabled: ${EAGLE_AI_MIGRATED_CHAT_ENABLED:false}
+      router-timeout-ms: ${EAGLE_AI_MIGRATED_ROUTER_TIMEOUT_MS:4000}
+      analysis-timeout-ms: ${EAGLE_AI_MIGRATED_ANALYSIS_TIMEOUT_MS:16000}
+      max-rounds: ${EAGLE_AI_MIGRATED_MAX_ROUNDS:6}
+      max-tool-calls: ${EAGLE_AI_MIGRATED_MAX_TOOL_CALLS:8}
+      tool-timeout-ms: ${EAGLE_AI_MIGRATED_TOOL_TIMEOUT_MS:4000}
+      pending-ttl-seconds: ${EAGLE_AI_MIGRATED_PENDING_TTL_SECONDS:900}
+      max-clarification-rounds: ${EAGLE_AI_MIGRATED_MAX_CLARIFY_ROUNDS:2}
+      default-window-days: ${EAGLE_AI_MIGRATED_DEFAULT_WINDOW_DAYS:7}
+      prompt-version: ${EAGLE_AI_MIGRATED_PROMPT_VERSION:migrated-chat-v1}
+    agent-enabled: ${EAGLE_AI_AGENT_ENABLED:true}
+    model-budget-ms: ${EAGLE_AI_MODEL_BUDGET_MS:20000}
+    request-timeout-ms: ${EAGLE_AI_REQUEST_TIMEOUT_MS:25000}
+    max-tool-calls: ${EAGLE_AI_MAX_TOOL_CALLS:3}
+    max-model-calls: ${EAGLE_AI_MAX_MODEL_CALLS:4}
+    concurrency: ${EAGLE_AI_CONCURRENCY:4}
+    queue-capacity: ${EAGLE_AI_QUEUE_CAPACITY:16}
+    queue-wait-ms: ${EAGLE_AI_QUEUE_WAIT_MS:1000}
+    history-turns: ${EAGLE_AI_HISTORY_TURNS:10}
+    history-chars: ${EAGLE_AI_HISTORY_CHARS:20000}
+    demo-monitor-enabled: ${EAGLE_AI_DEMO_MONITOR_ENABLED:false}
+    # 问答 V2 协议：POST 收单 / GET SSE 订阅 / 显式取消。
+    v2:
+      # SSE 连接超时（毫秒）：只影响订阅连接，不含执行；断线不取消运行。
+      sse-timeout-ms: ${EAGLE_AI_V2_SSE_TIMEOUT_MS:60000}
+      # 补参草案主存储：memory=进程内（Redis 等价语义），mysql=直接落库（多实例部署）。
+      draft-store: ${EAGLE_AI_V2_DRAFT_STORE:memory}
+      draft-ttl-minutes: ${EAGLE_AI_V2_DRAFT_TTL_MINUTES:15}
+    # 兼容旧配置名：只在文档里说明映射到 request-timeout-ms，不保留第二套生效优先级
+  # Nacos 配置中心（只读订阅提示词与运行参数）：默认关闭，关闭时不创建客户端、不连远端
+  nacos:
+    enabled: ${EAGLE_NACOS_ENABLED:false}
+    # 启用时必填：例如 127.0.0.1:8848
+    server-addr: ${EAGLE_NACOS_SERVER_ADDR:}
+    # 专用 Namespace ID（不是显示名称，不要填 public 或别的项目空间）
+    namespace: ${EAGLE_NACOS_NAMESPACE:}
+    group: ${EAGLE_NACOS_GROUP:EAGLE_AI}
+    prompts-data-id: ${EAGLE_NACOS_PROMPTS_DATA_ID:eagle-ai-prompts.yaml}
+    runtime-data-id: ${EAGLE_NACOS_RUNTIME_DATA_ID:eagle-ai-runtime.yaml}
+    # 账号密码只从环境变量读，不要写进 yml
+    username: ${EAGLE_NACOS_USERNAME:}
+    password: ${EAGLE_NACOS_PASSWORD:}
+    fetch-timeout-ms: ${EAGLE_NACOS_FETCH_TIMEOUT_MS:2000}
+  # 平台最小接入：第二数据源只做按需探测，不替换上面的 H2 主库
+  platform:
+    cleaned-db:
+      enabled: true
+      # 看板统计取数来源：h2=现有演示库（默认）；mysql=只读清洗库 product_psi_acc（channel=ALL）
+      stats-source: ${EAGLE_PLATFORM_STATS_SOURCE:h2}
+      url: jdbc:mysql://127.0.0.1:3306/eagle_beauty_demo?useUnicode=true&characterEncoding=UTF-8&connectionCollation=utf8mb4_general_ci&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+      username: ${EAGLE_PLATFORM_DB_USERNAME:root}
+      password: ${EAGLE_PLATFORM_DB_PASSWORD:}
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+    tags-sorter: alpha
+  api-docs:
+    path: /v3/api-docs
+
+logging:
+  level:
+    root: INFO
+    com.xiaomi.eagle: INFO
+    org.hibernate.SQL: WARN

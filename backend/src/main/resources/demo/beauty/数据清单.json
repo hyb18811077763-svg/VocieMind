@@ -1,0 +1,22 @@
+{
+  "mode": "synthetic",
+  "comments": 5400,
+  "products": 6,
+  "tags": 74,
+  "days": 30,
+  "sentiment": {
+    "NEGATIVE": 839,
+    "NEUTRAL": 540,
+    "POSITIVE": 4021
+  },
+  "rejected": 0,
+  "endDate": "2026-11-13",
+  "sqlStatsRows": 360,
+  "industry": "美妆",
+  "categories": [
+    "护肤精华",
+    "粉底液",
+    "口红"
+  ],
+  "source": "本地美妆模板生成，非真实消费者评论"
+}

@@ -1,0 +1,2682 @@
+--- a/frontend/src/api/reportApi.js
++++ b/frontend/src/api/reportApi.js
+@@ -60,7 +60,7 @@
+   return s === 404 || s === 405 || s === 501
+ }
+ 
+-const FILE_STATUS = ['PENDING', 'RUNNING', 'READY', 'FAILED', 'NOT_CONFIGURED']
++const FILE_STATUS = ['PENDING', 'RUNNING', 'RETRYING', 'READY', 'FAILED', 'NOT_ENQUEUED', 'NOT_CONFIGURED']
+ 
+ export const FILE_STATUS_META = {
+   READY: { type: 'success', label: '文件已生成' },
+@@ -122,7 +122,8 @@
+     }
+     const view = raw || {}
+     // 后端 v2 详情把文件状态放在 file.state；旧接口叫 fileStatus/file.status，两者都要认
+-    const fileStatus = view.fileStatus || view.file?.status || view.file?.state || 'UNKNOWN'
++    // NOT_ENQUEUED 是真实状态（还没排过 PDF 生成任务），不能因为不在白名单里就变成 UNKNOWN
++    const fileStatus = view.fileStatus || view.file?.state || view.file?.status || 'UNKNOWN'
+     // v2 详情正文是 {report:{...}} 再包一层：取最内层才是真正的正文结构
+     // v2 详情正文有两种包装：新版本 {headline,metrics,...}，旧版本 {mode,metrics,report:{type,trend,...}}。
+     // 有 metrics/headline 的那一层才是正文，不能再往里钻，否则会丢掉指标。
+@@ -140,7 +141,7 @@
+       validation: view.validation || null,
+       publishedAt: view.publishedAt || view.createdAt || '',
+       fileStatus: FILE_STATUS.includes(String(fileStatus).toUpperCase()) ? String(fileStatus).toUpperCase() : 'UNKNOWN',
+-      fileReason: view.fileReason || view.file?.reason || '',
++      fileReason: view.fileReason || view.file?.reason || view.file?.message || '',
+       fileUrl: view.fileUrl || '',
+       body: payload,
+       scopeDetail: view.scopeDetail || null,
+--- a/frontend/src/components/NlpReviewDocViewer.vue
++++ b/frontend/src/components/NlpReviewDocViewer.vue
+@@ -42,15 +42,43 @@
+           最新 v{{ latestVersion }}
+         </el-tag>
+       </h4>
++
+       <el-empty v-if="!docs.length" description="暂无复核文档（百度已明确判定时不会生成复核文档）" />
+-      <el-collapse v-else v-model="opened">
+-        <el-collapse-item v-for="doc in orderedDocs" :key="doc.id" :name="String(doc.id)"
+-          :title="`v${doc.version} · ${doc.status} · ${sourceLabel(doc.sourceKind)} · ${doc.model || '—'}`">
+-          <div class="muted nlp-doc-viewer__time">{{ fmtTime(doc.createdAt) }}</div>
+-          <pre class="json">{{ pretty(doc.doc) }}</pre>
+-        </el-collapse-item>
+-      </el-collapse>
+ 
++      <template v-else>
++        <!-- 下载严格对应「当前版本」：先看清是哪一版、什么来源，再点下载 -->
++        <div class="nlp-doc-viewer__bar">
++          <span class="nlp-doc-viewer__bar-text">
++            当前版本：<b>{{ active ? `v${active.version}` : '—' }}</b>
++            <template v-if="active"> · {{ sourceLabel(active.sourceKind) }} · {{ fmtTime(active.createdAt) }}</template>
++          </span>
++          <el-button size="small" :disabled="!active" @click="downloadJson(active)">下载 JSON</el-button>
++          <el-button size="small" :disabled="!active" @click="downloadMarkdown(active)">下载 Markdown</el-button>
++        </div>
++
++        <el-collapse v-model="opened" @change="onOpened">
++          <el-collapse-item v-for="doc in orderedDocs" :key="doc.id" :name="String(doc.id)">
++            <template #title>
++              <span class="nlp-doc-viewer__doc-title">
++                v{{ doc.version }} · {{ doc.status }} · {{ sourceLabel(doc.sourceKind) }} · {{ doc.model || '—' }}
++              </span>
++              <!-- 每一版都能单独导出：旧版结论要按旧版留存，不能被最新版覆盖 -->
++              <span class="nlp-doc-viewer__doc-actions" @click.stop>
++                <el-button link size="small" @click.stop="downloadJson(doc)">JSON</el-button>
++                <el-button link size="small" @click.stop="downloadMarkdown(doc)">Markdown</el-button>
++              </span>
++            </template>
++            <div class="muted nlp-doc-viewer__time">{{ fmtTime(doc.createdAt) }}</div>
++            <pre class="json">{{ pretty(doc.doc) }}</pre>
++          </el-collapse-item>
++        </el-collapse>
++
++        <div class="nlp-doc-viewer__note">
++          下载内容为所选版本已保存的复核结果：只读本页已加载的数据，不调用百度 / DeepSeek，不创建任务，也不改变任务状态。
++          JSON 供留存与整理，Markdown 供阅读；字段缺失写「未记录」，旧版不会混入后续人工结论。
++        </div>
++      </template>
++
+       <div v-if="readOnly" class="nlp-doc-viewer__note">
+         只读视图：查看文档不会调用百度 / DeepSeek，也不会创建任务或推进状态。
+       </div>
+@@ -64,13 +92,21 @@
+ 
+ <script setup>
+ import { computed, ref, watch } from 'vue'
++import { ElMessage } from 'element-plus'
++import {
++  buildReviewJson,
++  exportMarkdown,
++  exportFileName,
++  downloadText,
++  pickDoc
++} from '@/utils/nlpReviewExport.mjs'
+ 
+ /**
+- * 复核文档的只读展示（任务信息 + 全部版本）。
++ * 复核文档的只读展示（任务信息 + 全部版本 + 按版本导出）。
+  *
+  * <p>抽成组件的原因：审核页与首页卡片必须显示同一份东西。两边各抄一遍的后果是
+  * 「首页说 v2 是人工、审核页说 v2 是 DeepSeek」这种对不上的事故。
+- * 这里只有展示，没有任何写操作入口——人工结论表单留在审核页。
++ * 这里只有展示与本地导出，没有任何写操作入口——人工结论表单留在审核页。
+  */
+ const props = defineProps({
+   detail: { type: Object, default: null },
+@@ -81,19 +117,31 @@
+ })
+ 
+ const opened = ref([])
++// 当前选中的版本 id：下载按钮和展开项都读它，保证「看到哪版就下哪版」
++const activeId = ref('')
+ 
+ const docs = computed(() => (Array.isArray(props.detail?.docs) ? props.detail.docs : []))
+ const orderedDocs = computed(() => [...docs.value].sort((a, b) => Number(b.version) - Number(a.version)))
+ const latestVersion = computed(() => (orderedDocs.value[0]?.version ?? '—'))
++const active = computed(() => pickDoc(props.detail, activeId.value) || orderedDocs.value[0] || null)
+ 
+ // 默认展开最新一版：审核页最常见的动作是「看最新的那份」
+ watch(
+   () => props.detail?.id,
+   () => {
+-    opened.value = orderedDocs.value.length ? [String(orderedDocs.value[0].id)] : []
++    const first = orderedDocs.value[0]
++    opened.value = first ? [String(first.id)] : []
++    activeId.value = first ? String(first.id) : ''
+   }
+ )
+ 
++function onOpened(names) {
++  if (Array.isArray(names) && names.length) {
++    // 展开多版时以最后一版为准（el-collapse 按点击顺序追加）
++    activeId.value = String(names[names.length - 1])
++  }
++}
++
+ function statusType(status) {
+   if (!status) return 'info'
+   if (status === 'PUBLISHED' || status === 'PASSED') return 'success'
+@@ -121,6 +169,32 @@
+     return String(obj)
+   }
+ }
++
++function downloadJson(doc) {
++  if (!doc) {
++    ElMessage.warning('没有可下载的版本')
++    return
++  }
++  try {
++    const payload = buildReviewJson(props.detail, doc)
++    downloadText(exportFileName(props.detail, doc, 'json'), JSON.stringify(payload, null, 2), 'application/json')
++  } catch (e) {
++    ElMessage.error(`下载 JSON 失败：${e?.message || e}`)
++  }
++}
++
++function downloadMarkdown(doc) {
++  if (!doc) {
++    ElMessage.warning('没有可下载的版本')
++    return
++  }
++  try {
++    const text = exportMarkdown(props.detail, doc)
++    downloadText(exportFileName(props.detail, doc, 'md'), text, 'text/markdown')
++  } catch (e) {
++    ElMessage.error(`下载 Markdown 失败：${e?.message || e}`)
++  }
++}
+ </script>
+ 
+ <style scoped>
+@@ -133,6 +207,31 @@
+   align-items: center;
+   gap: 8px;
+ }
++.nlp-doc-viewer__bar {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  flex-wrap: wrap;
++  margin-bottom: 8px;
++  padding: 8px 10px;
++  border: 1px solid var(--el-border-color-lighter);
++  border-radius: 6px;
++  background: var(--el-fill-color-lighter);
++}
++.nlp-doc-viewer__bar-text {
++  font-size: 12px;
++  color: var(--el-text-color-regular);
++  margin-right: auto;
++}
++.nlp-doc-viewer__doc-title {
++  font-size: 13px;
++}
++.nlp-doc-viewer__doc-actions {
++  margin-left: auto;
++  display: inline-flex;
++  gap: 2px;
++  padding-right: 4px;
++}
+ .nlp-doc-viewer__time {
+   margin-bottom: 6px;
+   font-size: 12px;
+@@ -144,9 +243,10 @@
+   line-height: 1.6;
+ }
+ .nlp-doc-viewer__note {
+-  margin-top: 14px;
++  margin-top: 10px;
+   font-size: 12px;
+   color: var(--el-text-color-secondary);
++  line-height: 1.7;
+ }
+ .muted {
+   color: var(--el-text-color-secondary);
+--- a/frontend/src/views/AiInsight.vue
++++ b/frontend/src/views/AiInsight.vue
+@@ -33,15 +33,10 @@
+         </el-tooltip>
+       </span>
+       <template v-if="v2Enabled">
+-        <!-- 生成/重新生成都走当前选中的报告类型；周报先过整周就绪预检 -->
+-        <el-tooltip v-if="reportType === 'WEEKLY' && !weeklyReadiness.ready" :content="weeklyTip" placement="bottom">
+-          <span><el-button size="small" disabled>生成周报</el-button></span>
+-        </el-tooltip>
+-        <el-button v-else size="small" type="primary" :loading="v2Busy" :disabled="loading || reportRunning" @click="submitV2(false)">
+-          生成{{ reportTypeLabel }}
++        <!-- 生成主入口已搬到报告中心：这里带类型/日期/商品跳过去预填，不在两处各建一份任务 -->
++        <el-button size="small" type="primary" @click="goReportCenter">
++          到报告中心{{ report ? '重新生成' : '生成' }}{{ reportTypeLabel }}
+         </el-button>
+-        <el-button size="small" :disabled="!report || loading || v2Busy || reportRunning" @click="submitV2(true)">重新生成</el-button>
+-        <el-tag v-if="v2Job" size="small" :type="v2TagType" effect="plain">{{ v2StatusText }}</el-tag>
+       </template>
+     </div>
+     <!-- 周报缺日：必须写在页面上，不能只藏在按钮 tooltip 里 -->
+@@ -54,29 +49,6 @@
+       排行与数字全部来自统计接口，模型只写说明。
+     </p>
+ 
+-    <el-alert
+-      v-if="v2Job && v2Job.status === 'WAITING_DATA'"
+-      :title="`等待上游数据 · ${v2WaitStage}`"
+-      type="warning"
+-      show-icon
+-      :closable="false"
+-      style="margin-bottom: 12px"
+-    >
+-      <p v-if="v2Job.errorMessage" class="v2-wait__reason">{{ v2Job.errorMessage }}</p>
+-      <p v-if="v2Watermark" class="v2-wait__meta">
+-        实际数据水位：{{ v2Watermark }}<span v-if="v2Job.blocking"> · 阻塞环节 {{ v2Job.blocking }}</span>
+-      </p>
+-    </el-alert>
+-    <el-alert
+-      v-if="v2Job && v2Job.status === 'FAILED'"
+-      :title="`V2 生成失败：${v2Job.errorCode || ''} ${v2Job.errorMessage || ''}`"
+-      type="error"
+-      show-icon
+-      :closable="false"
+-      style="margin-bottom: 12px"
+-    >
+-      <el-button size="small" @click="retryV2">重试一轮</el-button>
+-    </el-alert>
+     <div v-if="v2Analysis" class="v2-panel">
+       <div class="v2-panel__head">
+         <b>V2 解读</b>
+@@ -103,8 +75,8 @@
+           />
+         </el-select>
+       </div>
+-      <p v-if="v2Analysis.mode !== 'FULL' && v2Job && v2Job.degradedReason" class="v2-panel__degraded">
+-        降级原因：{{ v2Job.degradedReason }}
++      <p v-if="v2Analysis.mode !== 'FULL' && v2Analysis.degradedReason" class="v2-panel__degraded">
++        降级原因：{{ v2Analysis.degradedReason }}
+       </p>
+       <p v-if="v2Analysis.summary" class="v2-panel__summary">{{ v2Analysis.summary }}</p>
+       <p v-if="v2Analysis.trend" class="v2-panel__trend">{{ v2Analysis.trend }}</p>
+@@ -403,6 +375,17 @@
+ /** 当前报告类型：生成、重新生成、就绪预检、历史与回看都用它，不再固定 DAILY。 */
+ const reportType = ref(route.query.rtype === 'WEEKLY' ? 'WEEKLY' : 'DAILY')
+ const reportTypeLabel = computed(() => (reportType.value === 'WEEKLY' ? '周报' : '日报'))
++
++/**
++ * 生成入口在报告中心：把当前类型/日期/商品范围带过去预填。
++ * 不能只跳 /reports 了事——研判时看的通常是某个单品某一天，跳过去还得再选一遍，等于白跳。
++ */
++function goReportCenter() {
++  const query = { type: reportType.value }
++  if (date.value) query.date = date.value
++  if (currentRecordSku.value) query.sku = String(currentRecordSku.value)
++  router.push({ path: '/reports', query })
++}
+ /** 历史以 recordId 为键：同一天可能有全盘和单商品两份，不能只按日期选。 */
+ const historyRecords = ref([])
+ const currentRecordId = ref(null)
+@@ -618,8 +601,6 @@
+ async function pickRecord(record) {
+   if (!record) return
+   reportEpoch += 1
+-  stopV2Polling()
+-  v2Job.value = null
+   error.value = ''
+   if (record.bizDate && record.bizDate !== date.value) date.value = record.bizDate
+   const epoch = reportEpoch
+@@ -645,59 +626,10 @@
+ // ---------------------------------------------------------------- 日报 V2
+ // 提交后只拿 jobId，轮询到终态；发布后按版本读取完整报告，版本可切换。
+ const v2Enabled = ref(false)
+-const v2Busy = ref(false)
+-const v2Job = ref(null)
+ const v2Analysis = ref(null)
+ const v2Versions = ref([])
+ const v2VersionId = ref(null)
+-let v2Timer = null
+ let reportEpoch = 0
+-const reportRunning = computed(() => Boolean(v2Job.value && !['PUBLISHED', 'FAILED'].includes(v2Job.value.status)))
+-
+-const V2_STAGE_TEXT = {
+-  SUBMITTED: '已提交',
+-  CHECKING_DATA: '检查数据',
+-  SNAPSHOT: '生成快照',
+-  ANALYZING: '模型解读',
+-  VALIDATING: '校验',
+-  PUBLISHING: '发布',
+-  DONE: '已完成',
+-  FAILED: '失败'
+-}
+-
+-const v2StatusText = computed(() => {
+-  const job = v2Job.value
+-  if (!job) return ''
+-  const stage = V2_STAGE_TEXT[job.stage] || job.stage
+-  if (job.status === 'PUBLISHED') {
+-    return job.mode === 'BASIC' ? `已发布 · 基础版 v${job.versionNo}` : `已发布 · 完整版 v${job.versionNo}`
+-  }
+-  if (job.status === 'WAITING_DATA') return `等待数据 · ${stage}`
+-  if (job.status === 'FAILED') return '生成失败'
+-  return `生成中 · ${stage}`
+-})
+-
+-const WAIT_STAGES = {
+-  SPARK_WATERMARK: '上游数据未产出（Spark 批次未完成）',
+-  NLP_REVIEW: '情感复核未结束（NLP）',
+-  ES_WATERMARK: '检索索引不可查或水位未覆盖（ES）',
+-  DATA_VERSION_MISMATCH: '取数期间数据被重灌，需等一致版本',
+-  DATA_TIMEOUT: '等待超时',
+-  WAITING_DATA: '数据未就绪'
+-};
+-
+-const v2WaitStage = computed(() => {
+-  const job = v2Job.value;
+-  if (!job) return '';
+-  return WAIT_STAGES[job.blocking || job.errorCode] || WAIT_STAGES.WAITING_DATA;
+-});
+-
+-const v2Watermark = computed(() => {
+-  const raw = v2Job.value && v2Job.value.watermark;
+-  if (!raw) return '';
+-  return String(raw).replace('T', ' ').slice(0, 19);
+-});
+-
+ const v2Suggestions = computed(() =>
+   (v2Analysis.value?.suggestions || []).map((item) => String(item).replace(/[。；;]$/, ''))
+ )
+@@ -737,14 +669,6 @@
+   }
+ }
+ 
+-const v2TagType = computed(() => {
+-  const status = v2Job.value?.status
+-  if (status === 'PUBLISHED') return v2Job.value?.mode === 'FULL' ? 'success' : 'warning'
+-  if (status === 'FAILED') return 'danger'
+-  if (status === 'WAITING_DATA') return 'info'
+-  return ''
+-})
+-
+ async function loadV2Config() {
+   try {
+     const config = await reportV2Api.config()
+@@ -755,82 +679,15 @@
+   await loadWeeklyReadiness()
+ }
+ 
+-function stopV2Polling() {
+-  if (v2Timer) {
+-    clearTimeout(v2Timer)
+-    v2Timer = null
+-  }
+-}
+-
+ function resetV2() {
+   reportEpoch += 1
+-  stopV2Polling()
+   currentRecordId.value = null
+   currentRecordSku.value = null
+-  v2Job.value = null
+   v2Analysis.value = null
+   v2Versions.value = []
+   v2VersionId.value = null
+ }
+ 
+-async function submitV2(refresh) {
+-  if (!date.value || loading.value || v2Busy.value || reportRunning.value) return
+-  const type = reportType.value
+-  // 重新生成沿用已选记录的业务范围（含商品），不是只按日期重来一份全盘
+-  const sku = refresh ? currentRecordSku.value : null
+-  v2Busy.value = true
+-  error.value = ''
+-  const epoch = reportEpoch
+-  try {
+-    const job = await reportV2Api.submit({ type, date: date.value, refresh, ...(sku ? { sku } : {}) })
+-    if (epoch !== reportEpoch) return
+-    v2Job.value = job
+-    if (job.status === 'PUBLISHED') {
+-      await afterV2Publish(job)
+-    } else if (job.status !== 'FAILED') {
+-      pollV2(job.jobId)
+-    }
+-  } catch (e) {
+-    error.value = e.message || 'V2 提交失败。'
+-  } finally {
+-    v2Busy.value = false
+-  }
+-}
+-
+-function pollV2(jobId, interval = 1500) {
+-  stopV2Polling()
+-  const epoch = reportEpoch
+-  v2Timer = setTimeout(async () => {
+-    try {
+-      const job = await reportV2Api.job(jobId)
+-      if (epoch !== reportEpoch) return
+-      v2Job.value = job
+-      if (job.status === 'PUBLISHED') {
+-        await afterV2Publish(job)
+-        return
+-      }
+-      if (job.status === 'FAILED') return
+-      // 等上游数据时没必要 1.5 秒一次：放宽到 10 秒，提示条会一直显示阻塞环节与水位
+-      pollV2(jobId, job.status === 'WAITING_DATA' ? 10000 : 1500)
+-    } catch (e) {
+-      error.value = e.message || 'V2 进度查询失败。'
+-    }
+-  }, interval)
+-}
+-
+-async function afterV2Publish(job) {
+-  if (!job?.versionId) return
+-  const epoch = reportEpoch
+-  const detail = await loadV2Version(job.versionId)
+-  if (detail) {
+-    currentRecordId.value = detail.recordId || currentRecordId.value
+-    currentRecordSku.value = detail.scopeDetail?.sku || null
+-    await loadReportVersions(detail.recordId, epoch)
+-  }
+-  await loadDates()
+-  await loadWeeklyReadiness()
+-}
+-
+ async function loadReportVersions(recordId, epoch) {
+   if (!recordId) return
+   const versions = await reportV2Api.recordVersions(recordId).catch(() => [])
+@@ -864,24 +721,13 @@
+     snapshotId: payload.snapshotId || detail.snapshotId,
+     versionNo: detail.versionNo,
+     validationErrors: payload.validation?.errors || [],
+-    dataNote: payload.dataNote || ''
++    dataNote: payload.dataNote || '',
++    // 降级原因来自版本快照；生成任务已经搬到报告中心，研判页不再持有 job
++    degradedReason: payload.degradedReason || ''
+   }
+   v2VersionId.value = detail.versionId
+ }
+ 
+-async function retryV2() {
+-  if (!v2Job.value) return
+-  const epoch = reportEpoch
+-  try {
+-    const job = await reportV2Api.retry(v2Job.value.jobId)
+-    if (epoch !== reportEpoch) return
+-    v2Job.value = job
+-    pollV2(job.jobId)
+-  } catch (e) {
+-    error.value = e.message || '重试失败。'
+-  }
+-}
+-
+ watch(date, resetV2, { flush: 'sync' })
+ onBeforeUnmount(resetV2)
+ 
+--- a/frontend/src/views/NlpReview.vue
++++ b/frontend/src/views/NlpReview.vue
+@@ -83,9 +83,15 @@
+     </el-tabs>
+ 
+     <el-drawer v-model="drawer" title="复核文档" size="720px">
++      <!-- 版本展示与首页卡片共用同一个组件：两边说法不一致就是错数 -->
++      <NlpReviewDocViewer
++        :detail="detail"
++        :loading="detailLoading"
++        :error="detailError"
++        :forbidden="detailForbidden"
++        :read-only="false"
++      />
+       <template v-if="detail">
+-        <!-- 版本展示与首页卡片共用同一个组件：两边说法不一致就是错数 -->
+-        <NlpReviewDocViewer :detail="detail" :read-only="false" />
+ 
+         <el-divider />
+         <h4>人工结论</h4>
+@@ -123,13 +129,15 @@
+ </template>
+ 
+ <script setup>
+-import { onMounted, reactive, ref } from 'vue'
++import { inject, onMounted, reactive, ref } from 'vue'
+ import { ElMessage } from 'element-plus'
+ import ChartPanel from '@/components/ChartPanel.vue'
+ import InfoTip from '@/components/InfoTip.vue'
+ import NlpReviewDocViewer from '@/components/NlpReviewDocViewer.vue'
+ import { nlpApi } from '@/api'
+ 
++// 详情按页头数据集校验：不传 datasetKey 服务端按默认数据集判定，官方页打开必然 403
++const dataset = inject('dataset', ref(null))
+ const tab = ref('tasks')
+ const loading = ref(false)
+ const running = ref(false)
+@@ -140,6 +148,10 @@
+ const taxonomy = ref([])
+ const drawer = ref(false)
+ const detail = ref(null)
++// 打开详情失败要在抽屉里说清楚：403（数据集/SKU 越权）和网络错误不能都只弹个 toast
++const detailLoading = ref(false)
++const detailError = ref('')
++const detailForbidden = ref(false)
+ const statuses = ['PENDING', 'WAITING_BAIDU', 'WAITING_MODEL', 'REVIEWING', 'PASSED', 'NEED_HUMAN', 'PUBLISHED', 'PUBLISH_PENDING', 'FAILED']
+ const query = reactive({ status: '', kind: '', q: '', page: 0, size: 10 })
+ const testForm = reactive({ content: '', sku: '' })
+@@ -182,15 +194,22 @@
+ }
+ 
+ async function openDetail(id) {
++  detail.value = null
++  detailError.value = ''
++  detailForbidden.value = false
++  detailLoading.value = true
++  drawer.value = true
+   try {
+-    detail.value = await nlpApi.detail(id)
++    detail.value = await nlpApi.detail(id, { datasetKey: dataset.value?.datasetKey })
+     decision.action = 'PASS'
+     decision.sentiment = detail.value.baiduSentiment || ''
+     decision.tags = detail.value.tags ? detail.value.tags.split(',') : []
+     decision.note = ''
+-    drawer.value = true
+   } catch (e) {
+-    ElMessage.error(e?.response?.data?.message || e.message)
++    detailError.value = e?.response?.data?.message || e.message || '复核文档加载失败'
++    detailForbidden.value = e?.response?.status === 403
++  } finally {
++    detailLoading.value = false
+   }
+ }
+ 
+--- a/frontend/src/views/ReportCenter.vue
++++ b/frontend/src/views/ReportCenter.vue
+@@ -1,14 +1,17 @@
+ <template>
+   <div>
+     <div class="report-toolbar">
+-      <el-radio-group v-model="reportType" size="small" @change="loadList">
++      <el-radio-group v-model="reportType" size="small" @change="onTypeChange">
+         <el-radio-button label="DAILY">日报</el-radio-button>
+         <el-radio-button label="WEEKLY">周报</el-radio-button>
+       </el-radio-group>
+       <el-button size="small" :loading="listLoading" @click="loadList">刷新列表</el-button>
+       <span class="muted">共 {{ list.length }} 份已发布报告</span>
+-      <el-button size="small" type="primary" style="margin-left: auto" @click="$router.push('/ai')">
+-        去研判中心生成
++      <el-tag v-if="job" size="small" :type="jobTagType(job)" effect="plain" class="report-toolbar__job">
++        {{ jobStatusText(job) }}
++      </el-tag>
++      <el-button type="primary" size="small" class="report-toolbar__gen" @click="openGenerate">
++        生成{{ typeLabel }}
+       </el-button>
+     </div>
+ 
+@@ -39,22 +42,24 @@
+             empty-text="没有已发布的报告"
+             @row-click="selectRecord"
+           >
+-            <el-table-column prop="bizDate" label="日期" width="100" />
+-            <el-table-column label="范围" min-width="90">
++            <el-table-column prop="bizDate" label="业务日期" width="102" />
++            <el-table-column label="商品范围" min-width="90">
+               <template #default="{ row }">{{ row.scopeSku || '全盘' }}</template>
+             </el-table-column>
+-            <el-table-column label="版本" width="70" align="center">
++            <el-table-column label="版本" width="64" align="center">
+               <template #default="{ row }">v{{ row.versionNo }}</template>
+             </el-table-column>
+-            <el-table-column label="校验" width="86" align="center">
++            <el-table-column label="校验" width="96" align="center">
+               <template #default="{ row }">
+-                <el-tag size="small" effect="plain" :type="row.validationStatus === 'PASSED' ? 'success' : 'warning'">
+-                  {{ row.validationStatus || '—' }}
++                <el-tag size="small" effect="plain" :type="validationMeta(row.validationStatus).type">
++                  {{ validationMeta(row.validationStatus).label }}
+                 </el-tag>
+               </template>
+             </el-table-column>
+-            <el-table-column label="发布" width="120">
+-              <template #default="{ row }">{{ fmtTime(row.publishedAt) }}</template>
++            <el-table-column label="发布时间" width="150">
++              <template #default="{ row }">
++                <span :title="fmtTimeFull(row.publishedAt)">{{ fmtTimeFull(row.publishedAt) }}</span>
++              </template>
+             </el-table-column>
+           </el-table>
+         </div>
+@@ -62,25 +67,25 @@
+ 
+       <div class="eagle-card report-detail">
+         <div class="eagle-card__head">
+-          <div class="eagle-card__title">版本详情</div>
++          <div class="eagle-card__title">报告正文</div>
+           <div class="report-detail__actions">
+             <el-select
+               v-if="versions.length > 1"
+               v-model="currentVersionId"
+               size="small"
+-              style="width: 190px"
++              style="width: 200px"
+               @change="loadVersion"
+             >
+               <el-option
+                 v-for="v in versions"
+                 :key="v.versionId"
+-                :label="`v${v.versionNo} · ${v.mode || '-'} · ${fmtTime(v.publishedAt)}`"
++                :label="`v${v.versionNo} · ${modeLabel(v.mode)} · ${fmtTime(v.publishedAt)}`"
+                 :value="v.versionId"
+               />
+             </el-select>
+             <el-tag v-if="detail" size="small" effect="plain" :type="fileMeta.type">{{ fileMeta.label }}</el-tag>
+-            <el-button size="small" :loading="fileBusy === 'preview'" :disabled="!detail" @click="preview">预览</el-button>
+-            <el-button size="small" :loading="fileBusy === 'download'" :disabled="!detail" @click="download">下载</el-button>
++            <el-button size="small" :loading="fileBusy === 'preview'" :disabled="!detail" @click="preview">PDF 预览</el-button>
++            <el-button size="small" :loading="fileBusy === 'download'" :disabled="!detail" @click="download">下载 PDF</el-button>
+           </div>
+         </div>
+         <div class="eagle-card__body report-detail__body" v-loading="detailLoading">
+@@ -95,20 +100,32 @@
+           <template v-if="detail">
+             <div class="report-meta">
+               <span class="report-meta__title">
+-                {{ detail.reportType === 'WEEKLY' ? '周报' : '日报' }} · {{ detail.scopeSku || '全盘' }} · v{{ detail.versionNo }}
++                {{ reportTypeLabel(detail.reportType) }} · {{ scopeText }} · v{{ detail.versionNo }}
+               </span>
+-              <el-tag size="small" effect="plain">{{ detail.mode || '—' }}</el-tag>
+-              <el-tag size="small" effect="plain" :type="detail.validationStatus === 'PASSED' ? 'success' : 'warning'">
+-                校验 {{ detail.validationStatus || '—' }}
++              <el-tag size="small" effect="plain" :type="detail.mode === 'FULL' ? 'success' : 'warning'">
++                {{ modeLabel(detail.mode) }}
+               </el-tag>
+-              <span class="muted">发布 {{ fmtTime(detail.publishedAt) }}</span>
+-              <span class="muted">来源 {{ detail.source === 'legacy' ? '旧版本接口' : 'L8 报告接口' }}</span>
++              <el-tag size="small" effect="plain" :type="validationMeta(detail.validationStatus).type">
++                {{ validationMeta(detail.validationStatus).label }}
++              </el-tag>
++              <span class="muted">周期 {{ periodText }}</span>
++              <span class="muted">发布 {{ fmtTimeFull(detail.publishedAt) }}</span>
++              <span class="muted">来源 {{ detail.source === 'legacy' ? '旧版本接口' : '报告交付接口' }}</span>
+             </div>
+ 
+             <el-alert
++              v-if="degradedReason"
++              type="warning"
++              :title="`该版本按降级口径生成：${degradedReason}`"
++              :closable="false"
++              show-icon
++              class="file-alert"
++            />
++
++            <el-alert
+               v-if="detail.fileStatus !== 'READY'"
+               :type="fileMeta.type"
+-              :title="`文件不可预览：${fileMeta.label}`"
++              :title="`PDF 文件不可预览：${fileMeta.label}`"
+               :description="detail.fileReason || fileHint"
+               :closable="false"
+               show-icon
+@@ -118,52 +135,164 @@
+             <div v-if="validationErrors.length" class="validation-errors">
+               <div class="validation-errors__title">校验未通过项</div>
+               <ul>
+-                <li v-for="(e, i) in validationErrors" :key="i">{{ e }}</li>
++                <li v-for="(e, i) in validationErrors" :key="i" :title="e">{{ validationErrorLabel(e) }}</li>
+               </ul>
+             </div>
+ 
++            <el-alert
++              v-if="emptyReport"
++              type="info"
++              title="本期无有效评论"
++              description="该版本范围内没有评论数据：占比类指标无法计算，结论与证据为空。"
++              :closable="false"
++              show-icon
++              class="file-alert"
++            />
++
+             <div class="report-body">
+-              <template v-if="bodyText">
+-                <h3 class="report-body__h">结论</h3>
+-                <p class="report-body__p">{{ bodyText }}</p>
+-              </template>
+-              <template v-if="bodyTrend">
+-                <h3 class="report-body__h">趋势</h3>
+-                <p class="report-body__p">{{ bodyTrend }}</p>
+-              </template>
+-              <template v-if="bodySections.length">
+-                <h3 v-for="(s, i) in bodySections" :key="i" class="report-body__h">{{ s.title || '段落' }}</h3>
+-                <p v-for="(s, i) in bodySections" :key="`p-${i}`" class="report-body__p">{{ s.text }}</p>
+-              </template>
+-              <template v-if="bodyRisks.length">
+-                <h3 class="report-body__h">风险</h3>
+-                <div v-for="(r, i) in bodyRisks" :key="i" class="report-risk">
+-                  <el-tag size="small" effect="plain" :type="r.severity === 'high' ? 'danger' : 'warning'">
+-                    {{ r.severity || '风险' }}
++              <h3 class="report-body__h">核心指标</h3>
++              <div class="metric-grid">
++                <div v-for="m in metricRows" :key="m.key" class="metric">
++                  <div class="metric__label">{{ m.label }}</div>
++                  <div class="metric__value">{{ m.value }}</div>
++                  <div v-if="m.note" class="metric__note">{{ m.note }}</div>
++                </div>
++              </div>
++              <p v-if="comparison.text" class="report-body__p muted-line">{{ comparison.text }}</p>
++
++              <h3 class="report-body__h">趋势与主要问题</h3>
++              <p v-if="analysis.trend" class="report-body__p">{{ analysis.trend }}</p>
++              <el-table v-if="trend.length" :data="trend" size="small" class="trend-table">
++                <el-table-column prop="period" label="日期" width="110" />
++                <el-table-column prop="total" label="评论" width="80" />
++                <el-table-column prop="badCount" label="负面" width="80" />
++                <el-table-column prop="badRate" label="差评率" width="90" />
++              </el-table>
++              <div v-if="analysis.risks.length" class="risk-list">
++                <div v-for="(r, i) in analysis.risks" :key="i" class="report-risk">
++                  <el-tag size="small" effect="plain" :type="r.severity === 'high' ? 'danger' : r.severity === 'low' ? 'info' : 'warning'">
++                    {{ severityLabel(r.severity) }}
+                   </el-tag>
+                   <b>{{ r.title }}</b>
+                   <span>{{ r.detail }}</span>
+                 </div>
+-              </template>
+-              <template v-if="bodySuggestions.length">
+-                <h3 class="report-body__h">建议</h3>
++              </div>
++              <p v-if="!analysis.trend && !trend.length && !analysis.risks.length" class="report-body__p muted-line">
++                该版本没有趋势或问题记录。
++              </p>
++
++              <h3 class="report-body__h">结论与证据</h3>
++              <p v-if="conclusion && !emptyReport" class="report-body__p">{{ conclusion }}</p>
++              <p v-else-if="facts" class="report-body__p">{{ facts }}</p>
++              <p v-else class="report-body__p muted-line">该版本没有结论正文。</p>
++              <!-- 摘要常以事实句开头：剥掉重复的前缀再显示，避免同一句数字出现三遍 -->
++              <p v-if="summaryText" class="report-body__p">{{ summaryText }}</p>
++              <div v-if="analysis.suggestions.length">
++                <div class="report-body__sub">建议</div>
+                 <ul class="report-body__ul">
+-                  <li v-for="(s, i) in bodySuggestions" :key="i">{{ typeof s === 'string' ? s : (s.text || s.title) }}</li>
++                  <li v-for="(s, i) in analysis.suggestions" :key="i">{{ typeof s === 'string' ? s : (s.text || s.title) }}</li>
+                 </ul>
+-              </template>
+-              <el-empty v-if="!hasStructuredBody" description="这份版本没有可渲染的正文结构" :image-size="72" />
+-              <el-collapse v-if="!hasStructuredBody && rawBody" style="margin-top: 8px">
+-                <el-collapse-item title="原始正文 JSON" name="raw">
++              </div>
++              <div v-if="evidence.length">
++                <div class="report-body__sub">证据评论（{{ evidence.length }} 条）</div>
++                <div v-for="(e, i) in evidence" :key="i" class="evidence">
++                  <el-tag size="small" effect="plain" :type="e.sentiment === '差评' ? 'danger' : 'info'">{{ e.sentiment }}</el-tag>
++                  <span class="evidence__id">#{{ e.id }}</span>
++                  <span class="evidence__text">{{ e.content }}</span>
++                  <span v-if="e.date" class="muted">{{ e.date }}</span>
++                </div>
++              </div>
++              <p v-if="!hasStructuredBody" class="report-body__p muted-line">
++                该版本没有结构化正文，仅保留原文供查阅。
++              </p>
++              <el-collapse v-if="rawBody" style="margin-top: 8px">
++                <el-collapse-item title="原始正文（JSON）" name="raw">
+                   <pre class="raw-json">{{ rawBody }}</pre>
+                 </el-collapse-item>
+               </el-collapse>
+             </div>
+           </template>
+-          <el-empty v-else description="选择左侧报告查看版本详情" :image-size="80" />
++          <el-empty v-else description="选择左侧报告查看正文" :image-size="80" />
+         </div>
+       </div>
+     </div>
++
++    <!-- 生成入口在本页：类型跟着标签走，日期与商品范围在这里选，提交后按 jobId 看进度 -->
++    <el-dialog v-model="genOpen" :title="`生成${typeLabel}`" width="560px" :close-on-click-modal="false">
++      <el-form label-width="92px" label-position="left">
++        <el-form-item label="报告类型">
++          <el-radio-group v-model="reportType" size="small" @change="onTypeChange">
++            <el-radio-button label="DAILY">日报</el-radio-button>
++            <el-radio-button label="WEEKLY">周报</el-radio-button>
++          </el-radio-group>
++        </el-form-item>
++        <el-form-item label="业务日期">
++          <el-date-picker
++            v-model="genDate"
++            type="date"
++            size="small"
++            value-format="YYYY-MM-DD"
++            placeholder="选择业务日期"
++            :disabled-date="futureDate"
++            style="width: 180px"
++            @change="loadReadiness"
++          />
++        </el-form-item>
++        <el-form-item label="商品范围">
++          <el-select v-model="genSku" size="small" style="width: 260px" filterable @change="loadReadiness">
++            <el-option label="全盘（不限商品）" value="ALL" />
++            <el-option v-for="p in products" :key="p.sku" :label="`${p.sku} · ${p.title || '未命名商品'}`" :value="p.sku" />
++          </el-select>
++        </el-form-item>
++      </el-form>
++
++      <el-alert
++        v-if="reportType === 'WEEKLY' && !readiness.ready"
++        type="warning"
++        :title="`周报暂不可用：${readiness.note || '需要周一至周日七个完整业务日'}`"
++        :description="weeklyGapText"
++        :closable="false"
++        show-icon
++        class="gen-alert"
++      />
++      <p v-else-if="reportType === 'WEEKLY' && readiness.ready" class="gen-hint">
++        整周（{{ readiness.windowStart }} ~ 七天）数据已齐备，可直接生成。
++      </p>
+ 
++      <div v-if="job" class="gen-job">
++        <div class="gen-job__head">
++          <el-tag size="small" :type="jobTagType(job)" effect="plain">{{ jobStatusText(job) }}</el-tag>
++          <span class="muted">任务 #{{ job.jobId }}</span>
++        </div>
++        <p v-if="job.status === 'WAITING_DATA'" class="gen-job__line">
++          等待原因：{{ waitBlockText(job.blocking) }}
++        </p>
++        <p v-if="job.watermark" class="gen-job__line muted">实际数据水位：{{ watermarkText }}</p>
++        <p v-if="job.status === 'FAILED'" class="gen-job__line gen-job__line--error">
++          {{ job.errorCode || '生成失败' }} {{ job.errorMessage || '' }}
++        </p>
++        <p v-if="job.status === 'PUBLISHED'" class="gen-job__line">
++          已发布 {{ modeLabel(job.mode) }} v{{ job.versionNo }}，右侧已定位到该版本。
++        </p>
++      </div>
++
++      <el-alert v-if="genError" :title="genError" type="error" show-icon :closable="false" class="gen-alert" />
++
++      <template #footer>
++        <el-button size="small" @click="genOpen = false">关闭</el-button>
++        <el-button v-if="job && job.status === 'FAILED'" size="small" @click="retryGenerate">重试一轮</el-button>
++        <el-button
++          size="small"
++          type="primary"
++          :loading="genBusy || jobRunning"
++          :disabled="!genDate || genBusy || jobRunning || (reportType === 'WEEKLY' && !readiness.ready)"
++          @click="submitGenerate"
++        >
++          生成{{ typeLabel }}
++        </el-button>
++      </template>
++    </el-dialog>
++
+     <el-dialog v-model="previewOpen" title="报告文件预览" width="80%" top="4vh" @closed="releasePreview">
+       <iframe v-if="previewUrl" :src="previewUrl" class="preview-frame" />
+       <el-empty v-else description="文件未就绪" :image-size="70" />
+@@ -172,10 +301,42 @@
+ </template>
+ 
+ <script setup>
+-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
++import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
++import { useRoute, useRouter } from 'vue-router'
++import { ElMessage } from 'element-plus'
+ import { reportApi, fileStatusMeta, isAccessDenied } from '@/api/reportApi'
++import { reportV2Api, dimensionApi } from '@/api'
++import {
++  reportTypeLabel,
++  modeLabel,
++  validationMeta,
++  fileStateMeta,
++  coreMetrics,
++  conclusionOf,
++  factsOf,
++  analysisOf,
++  severityLabel,
++  trendRows,
++  evidenceRows,
++  comparisonOf,
++  periodOf,
++  scopeOf,
++  degradedOf,
++  isEmptyReport,
++  validationErrorLabel,
++  jobStatusText,
++  jobTagType,
++  waitBlockText
++} from '@/utils/reportDisplay.mjs'
+ 
++const route = useRoute()
++const router = useRouter()
++// 页头数据集切到哪，生成就落到哪：不传 scopeKey 服务端会落到「当前数据集」的用户域，报告进错库
++const dataset = inject('dataset', ref(null))
++
+ const reportType = ref('DAILY')
++// 导入的 reportTypeLabel 是函数：模板里直接写会打印函数体，这里包成计算属性
++const typeLabel = computed(() => reportTypeLabel(reportType.value))
+ const list = ref([])
+ const listLoading = ref(false)
+ const listError = ref('')
+@@ -183,6 +344,8 @@
+ 
+ const versions = ref([])
+ const currentRecordId = ref(null)
++// 版本详情不带 bizDate：周期兜底要借列表行的业务日期，所以留住选中的那一行
++const currentRow = ref(null)
+ const currentVersionId = ref(null)
+ const detail = ref(null)
+ const detailLoading = ref(false)
+@@ -193,23 +356,37 @@
+ const previewUrl = ref('')
+ const fileBusy = ref('')
+ 
+-/** Blob URL 是内存句柄：换版本 / 关弹窗 / 卸载都要主动释放，否则每看一次都留一份 */
+-function releasePreview() {
+-  if (previewUrl.value && String(previewUrl.value).startsWith('blob:')) {
+-    URL.revokeObjectURL(previewUrl.value)
+-  }
+-  previewUrl.value = ''
+-}
+-
++// ---- 生成表单 / 任务进度 ----
++const genOpen = ref(false)
++const genDate = ref('')
++// 'ALL' 是「全盘」的哨兵：el-select 里空字符串会被当成「请选择」，选不中
++const genSku = ref('ALL')
++const genBusy = ref(false)
++const genError = ref('')
++const job = ref(null)
++const products = ref([])
++const readiness = ref({ ready: false, note: '', blocking: '', windowStart: '', coveredWindows: {} })
++let pollTimer = null
++// epoch 管列表请求竞态；lifeEpoch 只管「页面是否还在」——轮询不能被刷新列表误杀
+ let epoch = 0
++let lifeEpoch = 0
+ let controller = null
+ 
+-const fileMeta = computed(() => fileStatusMeta(detail.value?.fileStatus))
++const jobRunning = computed(() => Boolean(job.value && !['PUBLISHED', 'FAILED'].includes(job.value.status)))
++const watermarkText = computed(() => (job.value?.watermark ? String(job.value.watermark).replace('T', ' ').slice(0, 19) : ''))
++const weeklyGapText = computed(() => {
++  const days = Object.entries(readiness.value.coveredWindows || {})
++    .filter(([k, v]) => k.startsWith('day:') && v !== 'COVERED')
++    .map(([k, v]) => `${k.slice(4)}（${v === 'MISSING' ? '缺数据' : v}）`)
++  return days.length ? '缺失日：' + days.join('、') : ''
++})
++
++const fileMeta = computed(() => fileStateMeta(detail.value?.fileStatus))
+ const fileHint = computed(() => {
+   if (detail.value?.source === 'legacy') {
+     return 'L8 文件接口（/api/reports/versions/{id}/file）尚未就绪，前端无法确认文件是否已生成；正文仍可阅读。'
+   }
+-  return '文件还在生成队列里，稍后刷新即可；正文与文件是两份产物，正文可先阅读。'
++  return '文件与正文是两份产物：文件还在生成或未排期时，正文可以先读；稍后刷新列表再试。'
+ })
+ 
+ const validationErrors = computed(() => {
+@@ -232,33 +409,72 @@
+   return b
+ })
+ 
+-// 旧版本快照没有 headline/conclusion，只有 metrics：用统计事实兜底，别把整段 JSON 甩给用户
+-const bodyText = computed(() => {
+-  const b = body.value || {}
+-  const direct = b.summary || b.conclusion || b.headline || b.factsSentence
+-  if (direct) return direct
+-  const m = b.metrics || {}
+-  const t = m.totalComments ?? m.T
+-  if (t === undefined || t === null || t === '') return ''
+-  const bad = m.badCount ?? m.N
+-  const parts = [`本期评论 ${t} 条`]
+-  if (bad !== undefined && bad !== null && bad !== '') parts.push(`负面 ${bad} 条`)
+-  return parts.join('，') + '（历史版本：仅统计事实，无模型解读）'
++const metricRows = computed(() => coreMetrics(body.value))
++const conclusion = computed(() => conclusionOf(body.value))
++const facts = computed(() => factsOf(body.value))
++
++const summaryText = computed(() => {
++  const raw = analysis.value.summary
++  if (!raw) return ''
++  const f = facts.value
++  const stripped = f && raw.startsWith(f) ? raw.slice(f.length).trim() : raw
++  return stripped && stripped !== conclusion.value ? stripped : ''
+ })
+-const bodyTrend = computed(() => body.value.trend || '')
+-const bodySections = computed(() => (Array.isArray(body.value.sections) ? body.value.sections : []))
+-const bodyRisks = computed(() => (Array.isArray(body.value.risks) ? body.value.risks : []))
+-const bodySuggestions = computed(() => (Array.isArray(body.value.suggestions) ? body.value.suggestions : []))
++const analysis = computed(() => analysisOf(body.value))
++const trend = computed(() => trendRows(body.value))
++const evidence = computed(() => evidenceRows(body.value))
++const comparison = computed(() => comparisonOf(body.value))
++const periodText = computed(() =>
++  periodOf(body.value, { ...(detail.value || {}), bizDate: currentRow.value?.bizDate })
++)
++const scopeText = computed(() => scopeOf(detail.value, body.value))
++const degradedReason = computed(() => degradedOf(body.value))
++const emptyReport = computed(() => isEmptyReport(body.value))
+ const hasStructuredBody = computed(
+-  () => !!(bodyText.value || bodyTrend.value || bodySections.value.length || bodyRisks.value.length || bodySuggestions.value.length)
++  () => !!(conclusion.value || facts.value || analysis.value.summary || metricRows.value.some((m) => m.value !== '—'))
+ )
+-const rawBody = computed(() => (hasStructuredBody.value ? '' : JSON.stringify(body.value, null, 2)))
++const rawBody = computed(() => {
++  if (hasStructuredBody.value) return ''
++  try {
++    return JSON.stringify(body.value, null, 2)
++  } catch (e) {
++    return String(body.value)
++  }
++})
+ 
+ function fmtTime(v) {
+   if (!v) return '—'
+   return String(v).replace('T', ' ').slice(0, 16)
++}
++
++/** 发布时间要能看全：列表列宽 150 也放不下时用 title 兜底 */
++function fmtTimeFull(v) {
++  if (!v) return '—'
++  return String(v).replace('T', ' ').slice(0, 19)
++}
++
++function futureDate(d) {
++  const today = new Date()
++  today.setHours(0, 0, 0, 0)
++  return d.getTime() > today.getTime()
++}
++
++function yesterday() {
++  const d = new Date()
++  d.setDate(d.getDate() - 1)
++  const m = String(d.getMonth() + 1).padStart(2, '0')
++  const day = String(d.getDate()).padStart(2, '0')
++  return `${d.getFullYear()}-${m}-${day}`
+ }
+ 
++/** Blob URL 是内存句柄：换版本 / 关弹窗 / 卸载都要主动释放，否则每看一次都留一份 */
++function releasePreview() {
++  if (previewUrl.value && String(previewUrl.value).startsWith('blob:')) {
++    URL.revokeObjectURL(previewUrl.value)
++  }
++  previewUrl.value = ''
++}
++
+ async function loadList() {
+   const my = ++epoch
+   if (controller) controller.abort()
+@@ -280,9 +496,10 @@
+   }
+ }
+ 
+-async function selectRecord(row) {
++async function selectRecord(row, preferVersionId) {
+   if (!row?.recordId) return
+   currentRecordId.value = row.recordId
++  currentRow.value = row
+   detail.value = null
+   detailError.value = ''
+   detailDenied.value = false
+@@ -290,7 +507,7 @@
+   try {
+     const list = await reportApi.versions(row.recordId)
+     versions.value = Array.isArray(list) ? list : []
+-    const picked = versions.value.find((v) => v.versionId === row.versionId) || versions.value[0]
++    const picked = versions.value.find((v) => v.versionId === (preferVersionId || row.versionId)) || versions.value[0]
+     currentVersionId.value = picked?.versionId || row.versionId
+     if (currentVersionId.value) await loadVersion(currentVersionId.value)
+   } catch (e) {
+@@ -362,9 +579,247 @@
+   }
+ }
+ 
+-onMounted(loadList)
++// ---------------------------------------------------------------- 生成
++
++const JOB_KEY = (type) => `eagle-report-job-${type}`
++
++function onTypeChange() {
++  lifeEpoch += 1
++  stopPolling()
++  loadReadiness()
++  job.value = null
++  genError.value = ''
++  releasePreview()
++  detail.value = null
++  currentRecordId.value = null
++  versions.value = []
++  loadList()
++  resumeSavedJob()
++  // 类型跟着标签走：深链接里的类型也要同步掉，避免刷新后又跳回旧类型
++  if (route.query.type) {
++    router.replace({ path: '/reports', query: { ...route.query, type: reportType.value } })
++  }
++}
++
++async function loadProducts() {
++  try {
++    const rows = await dimensionApi.products()
++    products.value = Array.isArray(rows) ? rows.filter((p) => p?.sku) : []
++  } catch (e) {
++    products.value = []
++  }
++}
++
++function openGenerate() {
++  genError.value = ''
++  // 不清 job：上次失败/等待中的任务要能在弹窗里继续看，并给「重试」入口
++  genDate.value = genDate.value || yesterday()
++  // 深链接带来的商品范围优先；否则沿用当前选中报告的范围，避免「看着 SKU 9601，生成的是全盘」
++  if (route.query.sku) genSku.value = String(route.query.sku)
++  else if (detail.value?.scopeDetail?.sku) genSku.value = String(detail.value.scopeDetail.sku)
++  else genSku.value = 'ALL'
++  genOpen.value = true
++  loadReadiness()
++}
++
++async function loadReadiness() {
++  if (reportType.value !== 'WEEKLY' || !genDate.value) {
++    readiness.value = { ready: true, note: '', blocking: '', windowStart: '', coveredWindows: {} }
++    return
++  }
++  const day = genDate.value
++  try {
++    const data = await reportV2Api.readiness({
++      type: 'WEEKLY',
++      date: day,
++      ...(genSku.value !== 'ALL' ? { sku: genSku.value } : {}),
++      ...(dataset.value?.datasetKey ? { scopeKey: dataset.value.datasetKey } : {})
++    })
++    // 快速改日期时旧预检回来不能覆盖新日期的结论
++    if (day !== genDate.value) return
++    readiness.value = {
++      ready: !!data?.ready,
++      // 后端 note 前面挂着「官方数据集未就绪（NOT_READY）：」，前面的码对用户没用，去掉
++      note: String(data?.note || '').replace(/^[^：]{0,30}（[A-Z_]+）：/, ''),
++      blocking: data?.blocking || '',
++      windowStart: data?.windowStart || '',
++      coveredWindows: data?.coveredWindows || {}
++    }
++  } catch (e) {
++    if (day !== genDate.value) return
++    readiness.value = { ready: false, note: '就绪预检失败：' + (e?.message || ''), blocking: '', windowStart: '', coveredWindows: {} }
++  }
++}
++
++async function submitGenerate() {
++  if (!genDate.value || genBusy.value || jobRunning.value) return
++  if (reportType.value === 'WEEKLY' && !readiness.value.ready) return
++  genBusy.value = true
++  genError.value = ''
++  const type = reportType.value
++  try {
++    const view = await reportV2Api.submit({
++      type,
++      date: genDate.value,
++      ...(genSku.value !== 'ALL' ? { sku: genSku.value } : {}),
++      ...(dataset.value?.datasetKey ? { scopeKey: dataset.value.datasetKey } : {}),
++      refresh: false
++    })
++    job.value = view
++    localStorage.setItem(JOB_KEY(type), String(view.jobId))
++    if (view.status === 'PUBLISHED') {
++      await onPublished(view)
++    } else if (view.status !== 'FAILED') {
++      poll(view.jobId)
++    }
++  } catch (e) {
++    genError.value = e?.message || '提交失败'
++  } finally {
++    genBusy.value = false
++  }
++}
++
++function stopPolling() {
++  if (pollTimer) {
++    clearTimeout(pollTimer)
++    pollTimer = null
++  }
++}
++
++function poll(jobId, interval = 1500) {
++  stopPolling()
++  const my = lifeEpoch
++  pollTimer = setTimeout(async () => {
++    try {
++      const view = await reportV2Api.job(jobId)
++      if (my !== lifeEpoch) return
++      job.value = view
++      if (view.status === 'PUBLISHED') {
++        await onPublished(view)
++        return
++      }
++      if (view.status === 'FAILED') {
++        localStorage.removeItem(JOB_KEY(view.type || reportType.value))
++        return
++      }
++      // 等上游数据时没必要 1.5 秒一次
++      poll(jobId, view.status === 'WAITING_DATA' ? 10000 : 1500)
++    } catch (e) {
++      genError.value = e?.message || '进度查询失败'
++    }
++  }, interval)
++}
++
++/** 发布后刷新列表并定位实际发布版本，不是只弹一句「成功」 */
++function scopeSkuOf(scopeKey) {
++  const key = String(scopeKey || '')
++  const m = key.match(/\|sku:([^|]+)/)
++  return m ? m[1] : ''
++}
++
++async function onPublished(view) {
++  localStorage.removeItem(JOB_KEY(view?.type || reportType.value))
++  genDate.value = view?.bizDate || genDate.value
++  await loadList()
++  // ProgressView 只有 versionId / bizDate / scopeKey，没有 recordId：
++  // 先按版本对，再退回「同业务日 + 同范围」，否则发布成功也定位不到列表行
++  const row =
++    list.value.find((r) => view?.versionId && String(r.versionId) === String(view.versionId)) ||
++    list.value.find(
++      (r) => r.bizDate === view?.bizDate && String(r.scopeSku || '') === String(scopeSkuOf(view?.scopeKey))
++    )
++  if (row) {
++    await selectRecord(row, view?.versionId)
++    genOpen.value = false
++    ElMessage.success(`已发布 ${modeLabel(view?.mode)} v${view?.versionNo}`)
++  } else {
++    // 列表里暂时找不到（权限或刷新延迟）：保留进度提示，不假装已定位
++    genError.value = '报告已发布，但当前列表没有这份记录（可能无权限或列表未刷新）'
++  }
++}
++
++/** 重进页面继续查已有任务：离开页面只停本地轮询，服务端任务照常跑 */
++async function resumeSavedJob() {
++  const saved = localStorage.getItem(JOB_KEY(reportType.value))
++  if (!saved) return
++  try {
++    const view = await reportV2Api.job(saved)
++    if (view.status === 'PUBLISHED') {
++      localStorage.removeItem(JOB_KEY(reportType.value))
++      job.value = view
++      return
++    }
++    // 失败的任务留着：下次进来仍能看到「上次生成失败」并重试，而不是当作没发生过
++    job.value = view
++    if (view.status === 'FAILED') return
++    poll(view.jobId)
++  } catch (e) {
++    localStorage.removeItem(JOB_KEY(reportType.value))
++  }
++}
++
++async function retryGenerate() {
++  if (!job.value) return
++  try {
++    const view = await reportV2Api.retry(job.value.jobId)
++    job.value = view
++    localStorage.setItem(JOB_KEY(reportType.value), String(view.jobId))
++    if (view.status === 'PUBLISHED') await onPublished(view)
++    else poll(view.jobId)
++  } catch (e) {
++    genError.value = e?.message || '重试失败'
++  }
++}
++
++/** 深链接：/reports?type=WEEKLY&date=2026-11-17&sku=9601 打开即预填，确认后提交 */
++function applyDeepLink() {
++  const q = route.query
++  if (q.type && ['DAILY', 'WEEKLY'].includes(String(q.type).toUpperCase())) {
++    reportType.value = String(q.type).toUpperCase()
++  }
++  if (q.date) genDate.value = String(q.date)
++  if (q.sku) genSku.value = String(q.sku)
++  return Boolean(q.date || q.sku || q.type)
++}
++
++/**
++ * 站内跳转（研判中心 → 报告中心）只改 hash，不会重新挂载组件：
++ * 只靠 onMounted 读 query 的话，第二次点「到报告中心生成」就没反应。
++ */
++watch(
++  () => [route.query.type, route.query.date, route.query.sku],
++  ([t, d, s]) => {
++    if (!t && !d && !s) return
++    const nextType = t ? String(t).toUpperCase() : ''
++    if (nextType && nextType !== reportType.value && ['DAILY', 'WEEKLY'].includes(nextType)) {
++      reportType.value = nextType
++      loadList()
++      resumeSavedJob()
++    }
++    if (d) genDate.value = String(d)
++    if (s) genSku.value = String(s)
++    if (!genOpen.value) {
++      genOpen.value = true
++      loadReadiness()
++    }
++  }
++)
++
++onMounted(async () => {
++  const deep = applyDeepLink()
++  await Promise.all([loadList(), loadProducts()])
++  await resumeSavedJob()
++  if (deep) {
++    genOpen.value = true
++    await loadReadiness()
++  }
++})
++
+ onBeforeUnmount(() => {
++  // 离开页面停本地轮询；任务状态在服务端，回来用 resumeSavedJob 继续查
+   epoch += 1
++  lifeEpoch += 1
++  stopPolling()
+   if (controller) controller.abort()
+   controller = null
+   releasePreview()
+@@ -378,9 +833,15 @@
+   gap: 12px;
+   margin-bottom: 12px;
+ }
++.report-toolbar__job {
++  margin-left: 4px;
++}
++.report-toolbar__gen {
++  margin-left: auto;
++}
+ .report-layout {
+   display: grid;
+-  grid-template-columns: minmax(0, 420px) minmax(0, 1fr);
++  grid-template-columns: minmax(0, 460px) minmax(0, 1fr);
+   gap: 14px;
+   align-items: start;
+ }
+@@ -390,16 +851,17 @@
+   }
+ }
+ .report-list {
+-  max-height: calc(100vh - 220px);
++  max-height: calc(100vh - 200px);
+   overflow: auto;
+ }
+ .report-detail__actions {
+   display: flex;
+   align-items: center;
+   gap: 8px;
++  flex-wrap: wrap;
+ }
+ .report-detail__body {
+-  max-height: calc(100vh - 220px);
++  max-height: calc(100vh - 200px);
+   overflow: auto;
+ }
+ .report-meta {
+@@ -434,14 +896,51 @@
+   padding-left: 18px;
+   line-height: 1.7;
+ }
++.metric-grid {
++  display: grid;
++  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
++  gap: 10px;
++  margin-bottom: 10px;
++}
++.metric {
++  border: 1px solid var(--eagle-border, #e5e7eb);
++  border-radius: 8px;
++  padding: 10px 12px;
++  background: #fafbfd;
++}
++.metric__label {
++  font-size: 12px;
++  color: #6b7280;
++}
++.metric__value {
++  font-size: 20px;
++  font-weight: 600;
++  line-height: 1.4;
++  color: #111827;
++}
++.metric__note {
++  font-size: 11px;
++  color: #9ca3af;
++  line-height: 1.5;
++}
++.muted-line {
++  color: #6b7280;
++  font-size: 12px;
++}
+ .report-body__h {
+   font-size: 14px;
+-  margin: 16px 0 6px;
++  margin: 18px 0 8px;
+   color: #1f2937;
+ }
+ .report-body__h:first-child {
+   margin-top: 0;
+ }
++.report-body__sub {
++  font-size: 13px;
++  font-weight: 600;
++  color: #374151;
++  margin: 10px 0 4px;
++}
+ .report-body__p {
+   margin: 0 0 8px;
+   line-height: 1.9;
+@@ -454,6 +953,12 @@
+   line-height: 1.9;
+   color: #374151;
+ }
++.trend-table {
++  margin-bottom: 10px;
++}
++.risk-list {
++  margin-top: 4px;
++}
+ .report-risk {
+   display: flex;
+   flex-wrap: wrap;
+@@ -464,6 +969,24 @@
+   font-size: 13px;
+   color: #4b5563;
+ }
++.evidence {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: baseline;
++  gap: 8px;
++  padding: 6px 0;
++  border-bottom: 1px dashed var(--eagle-border);
++  font-size: 13px;
++  color: #374151;
++}
++.evidence__id {
++  color: #9ca3af;
++  font-size: 12px;
++}
++.evidence__text {
++  flex: 1;
++  min-width: 200px;
++}
+ .raw-json {
+   max-height: 320px;
+   overflow: auto;
+@@ -473,6 +996,35 @@
+   font-size: 12px;
+   line-height: 1.6;
+ }
++.gen-alert {
++  margin-top: 8px;
++}
++.gen-hint {
++  margin: 8px 0 0;
++  font-size: 12px;
++  color: #6b7280;
++}
++.gen-job {
++  margin-top: 10px;
++  padding: 10px 12px;
++  border: 1px solid var(--eagle-border, #e5e7eb);
++  border-radius: 8px;
++  background: #fafbfd;
++}
++.gen-job__head {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++}
++.gen-job__line {
++  margin: 6px 0 0;
++  font-size: 12px;
++  color: #4b5563;
++  line-height: 1.6;
++}
++.gen-job__line--error {
++  color: #b91c1c;
++}
+ .preview-frame {
+   width: 100%;
+   height: 72vh;
+--- a/frontend/src/utils/reportDisplay.mjs
++++ b/frontend/src/utils/reportDisplay.mjs
+@@ -0,0 +1,384 @@
++/**
++ * 报告中心的展示层映射。
++ *
++ * <p>为什么单独一个模块：报告有四种「状态」互相独立——版本模式（FULL/BASIC）、
++ * 校验结论（PASSED/DEGRADED/FAILED）、数据可计算性（有效评论是否为 0）、
++ * PDF 文件状态（READY/NOT_ENQUEUED/…）。页面上一旦把它们混成一个标签，
++ * 用户就会把「解读降级」当成「数据有问题」，或把「没生成文件」当成「报告失败」。
++ * 这里只负责「值 → 中文 + 语义」，不碰请求参数与筛选值。
++ */
++
++const blank = (v) => v === undefined || v === null || String(v).trim() === ''
++const norm = (v) => (blank(v) ? '' : String(v).trim().toUpperCase())
++
++export const REPORT_TYPE_LABEL = { DAILY: '日报', WEEKLY: '周报' }
++
++export function reportTypeLabel(type) {
++  const key = norm(type)
++  if (!key) return '—'
++  return REPORT_TYPE_LABEL[key] || '未知报告类型'
++}
++
++const MODE = {
++  FULL: { label: '完整版', hint: '模型解读已通过校验' },
++  BASIC: { label: '基础版', hint: '解读未通过校验，仅指标与统计结论可用' }
++}
++
++export function modeMeta(mode) {
++  const key = norm(mode)
++  if (!key) return { key: '', label: '—', hint: '' }
++  if (MODE[key]) return { key, ...MODE[key] }
++  return { key, label: '未知版本类型', hint: '' }
++}
++
++export function modeLabel(mode) {
++  return modeMeta(mode).label
++}
++
++/** 校验结论：报告是否通过结构/数字/证据校验，与版本模式不是同一件事 */
++const VALIDATION = {
++  PASSED: { label: '校验通过', type: 'success' },
++  DEGRADED: { label: '校验降级', type: 'warning' },
++  FAILED: { label: '校验未通过', type: 'danger' },
++  REVIEW: { label: '待校验', type: 'info' },
++  PENDING: { label: '待校验', type: 'info' }
++}
++
++export function validationMeta(status) {
++  const key = norm(status)
++  if (!key) return { key: '', label: '—', type: 'info' }
++  if (VALIDATION[key]) return { key, ...VALIDATION[key] }
++  return { key, label: '未知校验状态', type: 'info' }
++}
++
++export function validationLabel(status) {
++  return validationMeta(status).label
++}
++
++/** PDF 文件状态：与正文、校验都无关；NOT_ENQUEUED 是「还没排过生成任务」 */
++const FILE_STATE = {
++  READY: { label: '文件已生成', type: 'success' },
++  PENDING: { label: '排队生成', type: 'info' },
++  RUNNING: { label: '生成中', type: 'warning' },
++  RETRYING: { label: '重试中', type: 'warning' },
++  FAILED: { label: '文件生成失败', type: 'danger' },
++  NOT_ENQUEUED: { label: '未生成文件', type: 'info' },
++  NOT_CONFIGURED: { label: '未配置文件存储', type: 'info' },
++  UNKNOWN: { label: '文件状态未知', type: 'info' }
++}
++
++export function fileStateMeta(state) {
++  const key = norm(state) || 'UNKNOWN'
++  return { key, ...(FILE_STATE[key] || FILE_STATE.UNKNOWN) }
++}
++
++function toNumber(v) {
++  if (blank(v)) return null
++  const n = Number(v)
++  return Number.isFinite(n) ? n : null
++}
++
++export function formatPercent(v, digits = 2) {
++  const n = toNumber(v)
++  return n === null ? '—' : `${n.toFixed(digits)}%`
++}
++
++export function formatCount(v) {
++  const n = toNumber(v)
++  return n === null ? '—' : String(n)
++}
++
++/** v2 正文外面又包了一层 {report:{…}, analysis:{…}}；旧版本正文本身就是那一层 */
++function inner(body) {
++  if (!body || typeof body !== 'object') return {}
++  return body.report && typeof body.report === 'object' ? body.report : body
++}
++
++function metrics(body) {
++  const b = body || {}
++  return { ...(inner(b).metrics || {}), ...(b.metrics || {}) }
++}
++
++function statusOf(body, key) {
++  const st = (body && body.metricStatus) || inner(body).metricStatus || {}
++  return st[key] || ''
++}
++
++/**
++ * 核心指标行。分母为零时绝不写 0.00%：有效评论为 0 就明说算不出来，
++ * 数据缺失写「—」，两者的区别用户必须看得见。
++ */
++export function coreMetrics(body) {
++  const m = metrics(body)
++  const T = toNumber(m.T ?? m.totalComments)
++  const C = toNumber(m.C ?? m.totalComments)
++  const N = toNumber(m.N ?? m.badCount)
++  const K = toNumber(m.K)
++  const rows = [
++    { key: 'T', label: '评论数', value: formatCount(T), note: statusOf(body, 'T') === 'ZERO' ? '本期为 0' : '' },
++    { key: 'C', label: '有效评论数', value: formatCount(C), note: statusOf(body, 'C') === 'MISSING' ? '指标缺失' : '' },
++    { key: 'N', label: '负面评论数', value: formatCount(N), note: statusOf(body, 'N') === 'ZERO' ? '本期为 0' : '' },
++    { key: 'K', label: '完整标签负面', value: formatCount(K), note: !blank(body?.metricNotes?.K) ? String(body.metricNotes.K) : (statusOf(body, 'K') === 'ZERO' ? '本期为 0' : '') }
++  ]
++  // N/C 是契约主口径；分母为 0 时给出原因而不是 0.00%
++  if (C === null) {
++    rows.push({ key: 'NC', label: '负面占比（N/C）', value: '—', note: '有效评论数未返回，无法计算' })
++  } else if (C === 0) {
++    rows.push({ key: 'NC', label: '负面占比（N/C）', value: '—', note: '本期无有效评论，无法计算负面占比' })
++  } else {
++    rows.push({ key: 'NC', label: '负面占比（N/C）', value: formatPercent(m.badRateNC), note: '' })
++  }
++  if (T === null) {
++    rows.push({ key: 'NT', label: '差评率（N/T）', value: '—', note: '评论数未返回，无法计算' })
++  } else if (T === 0) {
++    rows.push({ key: 'NT', label: '差评率（N/T）', value: '—', note: '本期无评论，无法计算差评率' })
++  } else {
++    rows.push({ key: 'NT', label: '差评率（N/T）', value: formatPercent(m.badRateNT ?? m.badRate), note: '' })
++  }
++  const coverage = toNumber(m.sentimentCoverage)
++  rows.push({
++    key: 'COV',
++    label: '情感覆盖率',
++    value: coverage === null ? '—' : formatPercent(coverage * 100),
++    note: coverage === null ? '未返回覆盖率' : (coverage >= 1 ? '' : '部分评论未拿到情感结论')
++  })
++  return rows
++}
++
++/** 结论：优先权威结论，其次统计事实句，最后旧版内层结论；都没有就如实返回空 */
++export function conclusionOf(body) {
++  const b = body || {}
++  const candidates = [
++    b.conclusion,
++    b.narrative?.conclusion,
++    b.factsSentence,
++    inner(b).conclusion,
++    b.headline,
++    inner(b).headline
++  ]
++  for (const c of candidates) {
++    if (!blank(c)) return String(c)
++  }
++  return ''
++}
++
++/** 一句话事实（评论数/负面数/差评率），与结论分开显示 */
++export function factsOf(body) {
++  const b = body || {}
++  const v = b.factsSentence || b.narrative?.factsSentence || inner(b).factsSentence || ''
++  return blank(v) ? '' : String(v)
++}
++
++export function headlineOf(body) {
++  const b = body || {}
++  const v = b.headline || b.narrative?.headline || inner(b).headline || ''
++  return blank(v) ? '' : String(v)
++}
++
++export function analysisOf(body) {
++  const a = (body && body.analysis) || {}
++  return {
++    summary: blank(a.summary) ? '' : String(a.summary),
++    trend: blank(a.trend) ? '' : String(a.trend),
++    risks: Array.isArray(a.risks) ? a.risks : [],
++    suggestions: Array.isArray(a.suggestions) ? a.suggestions : [],
++    evidenceIds: Array.isArray(a.evidenceIds) ? a.evidenceIds : []
++  }
++}
++
++const SEVERITY = { HIGH: '高', MEDIUM: '中', LOW: '低' }
++
++export function severityLabel(sev) {
++  const key = norm(sev)
++  if (!key) return '风险'
++  return SEVERITY[key] || String(sev)
++}
++
++/** 趋势行：只取有数据的日期，最多 7 行；空值不写 0 */
++export function trendRows(body, limit = 7) {
++  const rows = Array.isArray(inner(body).trend) ? inner(body).trend : []
++  return rows
++    .filter((r) => r && !blank(r.period) && !(blank(r.total) && blank(r.badCount) && blank(r.badRate)))
++    .slice(0, limit)
++    .map((r) => ({
++      period: String(r.period),
++      total: formatCount(r.total),
++      badCount: formatCount(r.badCount),
++      badRate: formatPercent(r.badRate)
++    }))
++}
++
++export function evidenceRows(body, limit = 10) {
++  const rows = Array.isArray(body?.evidence) ? body.evidence : []
++  return rows.slice(0, limit).map((r) => ({
++    id: r?.id === undefined || r?.id === null ? '—' : String(r.id),
++    sku: blank(r?.sku) ? '' : String(r.sku),
++    sentiment: blank(r?.sentimentLabel) ? '未标注' : String(r.sentimentLabel),
++    content: blank(r?.content) ? '（正文缺失）' : String(r.content),
++    date: blank(r?.commentDate) ? '' : String(r.commentDate)
++  }))
++}
++
++/**
++ * 对比期：不可比时必须说明原因，不能用 0% 代替缺值。
++ * 返回 {available, text}
++ */
++export function comparisonOf(body) {
++  const c = inner(body).comparison || body?.comparison || null
++  if (!c || typeof c !== 'object') return { available: false, text: '该版本没有记录对比期' }
++  if (!c.available) {
++    const reason = c.reason || c.note || c.basis || ''
++    return { available: false, text: reason ? `上期不可比：${reason}` : '上期不可比：没有可比对比期' }
++  }
++  const prev = c.previous || {}
++  const prevTotal = toNumber(prev.T ?? prev.totalComments)
++  const prevBad = toNumber(prev.N ?? prev.badCount)
++  const prevRate = prev.badRateNC ?? prev.badRate
++  const parts = []
++  if (c.previousDate) parts.push(`对比期 ${c.previousDate}`)
++  if (prevTotal !== null) parts.push(`评论 ${prevTotal} 条`)
++  if (prevBad !== null) parts.push(`负面 ${prevBad} 条`)
++  if (toNumber(prevRate) !== null) parts.push(`差评率 ${formatPercent(prevRate)}`)
++  const delta = toNumber(c.badRateDelta)
++  // 没给对比日期时必须点明这是对比期：否则「评论 1 条、负面 1 条」会被读成本期
++  const head = parts.length ? (c.previousDate ? parts.join('，') : `对比期：${parts.join('，')}`) : '对比期数据已记录'
++  if (delta === null) return { available: true, text: head }
++  const sign = delta > 0 ? `上升 ${delta.toFixed(2)}` : delta < 0 ? `下降 ${Math.abs(delta).toFixed(2)}` : '持平 0.00'
++  return { available: true, text: `${head}；本期较对比期${sign} 个百分点` }
++}
++
++/** 报告周期：优先正文 range，其次 scopeDetail 窗口，最后业务日期 */
++export function periodOf(body, detail) {
++  const r = body?.range || inner(body).range || {}
++  const sd = detail?.scopeDetail || {}
++  const start = r.start || r.from || sd.windowStart || ''
++  const end = r.end || r.to || sd.windowEndExclusive || ''
++  if (blank(start) && blank(end)) return fallbackPeriod(detail)
++  if (blank(start)) return String(end)
++  if (blank(end)) return String(start)
++  if (String(start) === String(end)) return String(start)
++  return `${start} ~ ${end}`
++}
++
++/**
++ * 正文里没有 range 时（周报历史版本常见）用业务日期兜底：
++ * 周报窗口是 bizDate 往前 6 天，硬编码会差一天。
++ */
++function fallbackPeriod(detail) {
++  const raw = detail?.bizDate ? String(detail.bizDate).slice(0, 10) : ''
++  if (!raw) return '—'
++  if (String(detail?.reportType || '').toUpperCase() !== 'WEEKLY') return raw
++  const end = new Date(`${raw}T00:00:00Z`)
++  if (Number.isNaN(end.getTime())) return raw
++  const start = new Date(end.getTime() - 6 * 86400000).toISOString().slice(0, 10)
++  return `${start} ~ ${raw}`
++}
++
++export function scopeOf(detail, body) {
++  const sd = detail?.scopeDetail || {}
++  const candidates = [sd.label, detail?.scopeSku, body?.scopeLabel, sd.productName]
++  for (const c of candidates) {
++    if (!blank(c)) return String(c)
++  }
++  return '全盘（不限商品）'
++}
++
++/** 降级原因：只有真的降级才写，避免正常报告也挂一行「降级」 */
++export function degradedOf(body) {
++  if (!body || !body.degraded) return ''
++  return blank(body.degradedReason) ? '已标记降级，未记录原因' : String(body.degradedReason)
++}
++
++/** 空报告：0 条评论时不要把「无数据」渲染成「全部正常」 */
++export function isEmptyReport(body) {
++  if (!body) return false
++  if (body.zeroComments === true) return true
++  const m = metrics(body)
++  return toNumber(m.T ?? m.totalComments) === 0
++}
++
++/** 生成任务的阶段文案（与服务端 stage 枚举一一对应） */
++const STAGE = {
++  SUBMITTED: '已提交',
++  CHECKING_DATA: '检查数据',
++  SNAPSHOT: '生成快照',
++  ANALYZING: '模型解读',
++  VALIDATING: '校验',
++  PUBLISHING: '发布',
++  DONE: '已完成',
++  FAILED: '失败'
++}
++
++export function stageLabel(stage) {
++  const key = norm(stage)
++  if (!key) return ''
++  return STAGE[key] || String(stage)
++}
++
++const WAIT_BLOCK = {
++  SPARK_WATERMARK: '上游数据未产出（Spark 批次未完成）',
++  NLP_REVIEW: '情感复核未结束（NLP）',
++  ES_WATERMARK: '检索索引不可查或水位未覆盖（ES）',
++  IMPORT_BATCH: '导入批次未完成',
++  DATA_VERSION_MISMATCH: '取数期间数据被重灌，需等一致版本',
++  DATA_TIMEOUT: '等待超时',
++  WAITING_DATA: '数据未就绪'
++}
++
++export function waitBlockText(blocking) {
++  const key = norm(blocking)
++  if (!key) return WAIT_BLOCK.WAITING_DATA
++  return WAIT_BLOCK[key] || `等待数据（${blocking}）`
++}
++
++/** 任务进度统一文案：等待数据 / 生成中 / 失败 / 已发布 */
++export function jobStatusText(job) {
++  if (!job) return ''
++  const stage = stageLabel(job.stage)
++  if (job.status === 'PUBLISHED') {
++    return `已发布 · ${modeLabel(job.mode)} v${job.versionNo ?? '—'}`
++  }
++  if (job.status === 'FAILED') return '生成失败'
++  if (job.status === 'WAITING_DATA') return stage ? `等待数据 · ${stage}` : '等待数据'
++  return stage ? `生成中 · ${stage}` : '生成中'
++}
++
++export function jobTagType(job) {
++  if (!job) return 'info'
++  if (job.status === 'PUBLISHED') return job.mode === 'FULL' ? 'success' : 'warning'
++  if (job.status === 'FAILED') return 'danger'
++  if (job.status === 'WAITING_DATA') return 'warning'
++  return 'info'
++}
++
++/** 校验未通过项：中文结论 + 保留原始码，便于排查但不让用户只看到英文码 */
++const VALIDATION_ERROR = {
++  MISSING_ANALYSIS: '缺少分析段落',
++  EMPTY_SUMMARY: '摘要为空',
++  EMPTY_TREND: '趋势为空',
++  EMPTY_SUGGESTIONS: '建议为空',
++  EMPTY_RISK_FIELD: '风险字段为空',
++  RISK_WITHOUT_EVIDENCE: '风险未附证据',
++  COMPARISON_UNAVAILABLE: '对比期不可比却写了对比结论',
++  WINDOW_SWAP: '本期与对比期数字写反',
++  EVIDENCE_OUT_OF_SNAPSHOT: '证据不在该版本快照内',
++  EVIDENCE_OUT_OF_RANGE: '证据超出报告周期',
++  RATE_MISMATCH: '比率与计数不一致',
++  COUNT_MISMATCH: '计数与统计不一致',
++  DIRECTION_FLAT_BUT_ASSERTED: '持平却写成升降',
++  DIRECTION_OPPOSITE: '升降方向写反',
++  SAMPLE_TOO_SMALL: '样本量过小仍下结论'
++}
++
++export function validationErrorLabel(code) {
++  const raw = blank(code) ? '' : String(code).trim()
++  if (!raw) return ''
++  const [head] = raw.split(':')
++  const label = VALIDATION_ERROR[head]
++  if (!label) return `其他校验问题（${raw}）`
++  return raw === head ? label : `${label}（${raw}）`
++}
++
++export function isValidBusinessDate(value) {
++  return /^\d{4}-\d{2}-\d{2}$/.test(String(value || '').trim())
++}
+--- a/frontend/src/utils/nlpReviewExport.mjs
++++ b/frontend/src/utils/nlpReviewExport.mjs
+@@ -0,0 +1,348 @@
++/**
++ * NLP 复核文档导出（JSON / Markdown）。
++ *
++ * <p>导出的唯一来源是已保存的文档版本（MySQL {@code nlp_review_doc.doc_json}），
++ * 已由 {@code GET /api/nlp/tasks/{id}} 按任务 + 数据集 + SKU 授权返回；
++ * 这里不再发任何请求，也不调用百度 / DeepSeek——「下载」不能顺手产生一次新的复核。
++ *
++ * <p>三个原则：
++ * <ol>
++ *   <li>严格对应当前选中的那一个文档版本；历史版本 JSON 解析失败就导出原文并标记不可用，
++ *       绝不静默换成相邻版本（那会让人以为旧结论是新的）。</li>
++ *   <li>只导出用户可见的业务字段：内部提示词、javaNote、堆栈、内网地址、密钥参数一律剔除。</li>
++ *   <li>字段缺失写「未记录」，人工结论单独成段并标明来源版本，旧版不混入后续结论。</li>
++ * </ol>
++ */
++
++export const EXPORT_SCHEMA = 'voicemind-nlp-review/v1'
++
++const blank = (v) => v === undefined || v === null || String(v).trim() === ''
++
++const SOURCE_LABEL = { DEEPSEEK: 'DeepSeek 复核', HUMAN: '人工结论', TEST: '联调占位' }
++
++export function sourceLabelOf(kind) {
++  const key = blank(kind) ? '' : String(kind).trim().toUpperCase()
++  if (!key) return '未记录'
++  return SOURCE_LABEL[key] || `其他来源（${kind}）`
++}
++
++const GATE_REASON = {
++  TAG_UNMAPPED: '标签无法映射到标签树',
++  LOW_CONFIDENCE: '百度置信度低于阈值',
++  MIXED_SENTIMENT: '混合情感',
++  NO_SENTIMENT: '百度未给出情感结论',
++  EMPTY_TAGS: '标签为空'
++}
++
++export function gateReasonLabel(reason) {
++  if (blank(reason)) return '未记录'
++  const key = String(reason).trim().toUpperCase()
++  return GATE_REASON[key] || `其他复核触发原因（${reason}）`
++}
++
++const SENTIMENT_NUM = { 1: '好评', 0: '中性', '-1': '差评' }
++
++function sentimentText(v) {
++  if (blank(v)) return ''
++  if (typeof v === 'number' || /^-?\d+$/.test(String(v))) {
++    const label = SENTIMENT_NUM[String(Number(v))]
++    return label ? `${label}（${v}）` : String(v)
++  }
++  return String(v)
++}
++
++/**
++ * 清理不适合外发的文本：URL、查询串里的密钥、Authorization、堆栈行。
++ * 导出文件会被转发到邮件和 IM，脱敏必须在这里做，不能指望使用方自己删。
++ */
++export function sanitizeText(value, limit = 2000) {
++  if (blank(value)) return ''
++  let s = String(value)
++  s = s.replace(/\r/g, '')
++  s = s.split('\n').filter((line) => !/^\s*(at\s+[\w.$]+\(|at\s+[\w.$]+\s*\()/.test(line)).join('\n')
++  s = s.replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'）)]+/g, '［内部地址已移除］')
++  s = s.replace(/((?:access[_-]?key|secret|token|sign|signature|password|passwd|api[_-]?key)\s*[=:]\s*)[^\s&"',;]+/gi, '$1***')
++  s = s.replace(/\bBearer\s+[A-Za-z0-9._-]+/gi, 'Bearer ***')
++  s = s.replace(/\n{3,}/g, '\n\n').trim()
++  return s.length > limit ? `${s.slice(0, limit)}…（已截断）` : s
++}
++
++/** 后端把 doc_json 解析成对象；解析失败时它是原始字符串。两种都要能处理 */
++export function parseDoc(doc) {
++  if (!doc) return { ok: false, value: null, raw: '' }
++  const raw = doc.doc
++  if (raw && typeof raw === 'object') return { ok: true, value: raw, raw: '' }
++  if (blank(raw)) return { ok: false, value: null, raw: '' }
++  try {
++    const parsed = JSON.parse(String(raw))
++    if (parsed && typeof parsed === 'object') return { ok: true, value: parsed, raw: '' }
++    return { ok: false, value: null, raw: String(raw) }
++  } catch (e) {
++    return { ok: false, value: null, raw: String(raw) }
++  }
++}
++
++function docsOf(detail) {
++  return Array.isArray(detail?.docs) ? detail.docs : []
++}
++
++/** 按 id 找到选中的版本；找不到就返回 null（绝不回落到最新版） */
++export function pickDoc(detail, docId) {
++  if (blank(docId)) return null
++  return docsOf(detail).find((d) => String(d.id) === String(docId)) || null
++}
++
++export function docVersionText(doc) {
++  if (!doc || blank(doc.version)) return '未记录'
++  return `v${doc.version}`
++}
++
++/**
++ * 导出时间给本地时区偏移（2026-11-26T20:08:30+08:00），不用 toISOString：
++ * toISOString 是 UTC，和版本里服务端给的本地时间（19:12:49）并排出现会差 8 小时。
++ */
++function isoLocal(d) {
++  const p = (n) => String(n).padStart(2, '0')
++  const off = -d.getTimezoneOffset()
++  const sign = off >= 0 ? '+' : '-'
++  const abs = Math.abs(off)
++  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}${sign}${p(Math.floor(abs / 60))}:${p(abs % 60)}`
++}
++
++function fmtTime(v) {
++  if (blank(v)) return ''
++  return String(v).replace('T', ' ').slice(0, 19)
++}
++
++function baiduOf(docValue, detail) {
++  const baidu = (docValue && docValue.baidu) || {}
++  const sentiment = blank(baidu.sentiment) ? (blank(detail?.baiduSentiment) ? '' : detail.baiduSentiment) : baidu.sentiment
++  const confidence = blank(baidu.confidence) ? detail?.baiduConfidence : baidu.confidence
++  const status = blank(baidu.status) ? (blank(detail?.baiduSkipReason) ? '' : detail.baiduSkipReason) : baidu.status
++  return {
++    sentiment: blank(sentiment) ? '' : String(sentiment),
++    confidence: blank(confidence) ? '' : Number(confidence),
++    status: blank(status) ? '' : String(status)
++  }
++}
++
++/** 该版本之后是否存在人工结论：用于「旧版不混入后续结论」的提示 */
++function laterHumanDoc(detail, doc) {
++  const v = Number(doc?.version)
++  return docsOf(detail).find(
++    (d) => String(d.sourceKind).toUpperCase() === 'HUMAN' && Number(d.version) > v
++  ) || null
++}
++
++function reviewFields(doc, parsed) {
++  if (!parsed.ok) {
++    return {
++      available: false,
++      reason: blank(parsed.raw) ? '该版本没有可解析的复核正文' : '该版本正文无法解析，已按原文导出',
++      raw: sanitizeText(parsed.raw, 8000)
++    }
++  }
++  const v = parsed.value || {}
++  const ds = (v.deepseek && typeof v.deepseek === 'object') ? v.deepseek : null
++  const out = {}
++  if (!blank(v.maskedContent)) out.maskedContent = sanitizeText(v.maskedContent)
++  if (!blank(v.triggerReason)) out.triggerReason = String(v.triggerReason)
++  if (!blank(v.govVersion)) out.govVersion = v.govVersion
++  if (!blank(v.sourceCommentId)) out.sourceCommentId = String(v.sourceCommentId)
++  if (!blank(v.decision)) out.decision = String(v.decision)
++  if (!blank(v.operator)) out.operator = String(v.operator)
++  if (!blank(v.note)) out.note = sanitizeText(v.note)
++  if (!blank(v.checkedAt)) out.checkedAt = String(v.checkedAt)
++  if (Array.isArray(v.tags)) out.tags = v.tags.map((t) => String(t))
++  if (typeof v.validated === 'boolean') out.validated = v.validated
++  if (ds) {
++    if (!blank(ds.decision)) out.deepseekDecision = String(ds.decision)
++    if (!blank(ds.sentiment)) out.deepseekSentiment = ds.sentiment
++    if (Array.isArray(ds.tags)) out.deepseekTags = ds.tags.map((t) => String(t))
++    if (Array.isArray(ds.evidence)) out.deepseekEvidence = ds.evidence.map((e) => sanitizeText(e, 200))
++    if (!blank(ds.note)) out.deepseekNote = sanitizeText(ds.note)
++    if (!blank(ds.reason)) out.deepseekReason = sanitizeText(ds.reason)
++  }
++  // 没有任何可读字段：明确写不可用，而不是给一份空对象
++  if (!Object.keys(out).length) {
++    return { available: false, reason: '该版本正文没有可导出的业务字段', raw: '' }
++  }
++  return { available: true, ...out }
++}
++
++export function exportFileName(detail, doc, ext) {
++  const taskId = blank(detail?.id) ? 'unknown' : String(detail.id)
++  const version = blank(doc?.version) ? '0' : String(doc.version)
++  return `nlp-review-${taskId}-v${version}.${ext}`
++}
++
++/** 结构化 JSON：留存与二次整理用，字段与界面同一份版本 */
++export function buildReviewJson(detail, doc, now = new Date()) {
++  const parsed = parseDoc(doc)
++  const review = reviewFields(doc, parsed)
++  const baidu = baiduOf(parsed.value, detail)
++  const human = String(doc?.sourceKind || '').toUpperCase() === 'HUMAN'
++  const payload = {
++    schema: EXPORT_SCHEMA,
++    exportedAt: isoLocal(now),
++    document: {
++      docId: doc?.id ?? null,
++      taskId: detail?.id ?? null,
++      version: doc?.version ?? null,
++      sourceKind: doc?.sourceKind || '',
++      sourceLabel: sourceLabelOf(doc?.sourceKind),
++      model: doc?.model || '',
++      docStatus: doc?.status || '',
++      generatedAt: doc?.createdAt || ''
++    },
++    task: {
++      sku: detail?.sku ?? null,
++      govVersion: detail?.govVersion ?? null,
++      sourceCommentId: detail?.sourceCommentId ?? '',
++      sourceKind: detail?.sourceKind ?? '',
++      publishTime: detail?.publishTime ?? '',
++      reviewStatus: detail?.reviewStatus ?? '',
++      tags: blank(detail?.tags) ? '' : String(detail.tags),
++      content: sanitizeText(detail?.content)
++    },
++    baidu: {
++      sentiment: baidu.sentiment,
++      confidence: Number.isFinite(baidu.confidence) ? baidu.confidence : null,
++      status: baidu.status
++    },
++    gate: {
++      reason: blank(detail?.gateReason) ? '' : String(detail.gateReason),
++      reasonLabel: gateReasonLabel(detail?.gateReason),
++      sentiment: detail?.gateSentiment ?? '',
++      tag: detail?.gateTag ?? '',
++      threshold: detail?.gateThreshold ?? ''
++    },
++    review,
++    humanConclusion: human
++      ? { decision: review.decision || '', operator: review.operator || '', note: review.note || '', tags: review.tags || [] }
++      : null
++  }
++  if (!human) {
++    const later = laterHumanDoc(detail, doc)
++    if (later) {
++      payload.note = `该任务存在后续人工结论（v${later.version}），本文件仅对应 v${doc?.version}`
++    }
++  }
++  return payload
++}
++
++const NA = '未记录'
++
++function listText(arr) {
++  if (!Array.isArray(arr) || !arr.length) return NA
++  return arr.map((x) => String(x)).join('、')
++}
++
++/** Markdown：给人读的版本，字段缺失写「未记录」而不是留空 */
++export function exportMarkdown(detail, doc, now = new Date()) {
++  const parsed = parseDoc(doc)
++  const review = reviewFields(doc, parsed)
++  const baidu = baiduOf(parsed.value, detail)
++  const human = String(doc?.sourceKind || '').toUpperCase() === 'HUMAN'
++  const lines = []
++  lines.push(`# NLP 复核文档 · 任务 ${detail?.id ?? '—'} · ${docVersionText(doc)}`)
++  lines.push('')
++  lines.push('> 由 VoiceMind 已保存的复核版本生成；导出过程不调用百度 / DeepSeek，也不修改任务状态。')
++  lines.push('')
++
++  lines.push('## 版本信息')
++  lines.push('')
++  lines.push('| 项目 | 内容 |')
++  lines.push('| --- | --- |')
++  lines.push(`| 任务 ID | ${blank(detail?.id) ? NA : detail.id} |`)
++  lines.push(`| 文档 ID | ${blank(doc?.id) ? NA : doc.id} |`)
++  lines.push(`| 文档版本 | ${docVersionText(doc)} |`)
++  lines.push(`| 来源 | ${sourceLabelOf(doc?.sourceKind)} |`)
++  lines.push(`| 模型 | ${blank(doc?.model) ? NA : doc.model} |`)
++  lines.push(`| 文档状态 | ${blank(doc?.status) ? NA : doc.status} |`)
++  lines.push(`| 生成时间 | ${blank(doc?.createdAt) ? NA : fmtTime(doc.createdAt)} |`)
++  lines.push(`| 商品 SKU | ${blank(detail?.sku) ? '全盘' : detail.sku} |`)
++  lines.push(`| 治理版本 | ${blank(detail?.govVersion) ? NA : detail.govVersion} |`)
++  lines.push(`| 导出于 | ${fmtTime(isoLocal(now))} |`)
++  lines.push('')
++
++  lines.push('## 原评论')
++  lines.push('')
++  const content = sanitizeText(detail?.content)
++  lines.push(content ? `> ${content.replace(/\n/g, '\n> ')}` : NA)
++  if (review.available && review.maskedContent && review.maskedContent !== content) {
++    lines.push('')
++    lines.push(`脱敏副本：${review.maskedContent}`)
++  }
++  lines.push('')
++
++  lines.push('## 百度初判')
++  lines.push('')
++  if (baidu.sentiment) {
++    lines.push(`- 情感：${baidu.sentiment}`)
++    lines.push(`- 置信度：${blank(baidu.confidence) ? NA : baidu.confidence}`)
++  } else {
++    lines.push(`- 初判：${NA}`)
++  }
++  if (baidu.status) lines.push(`- 状态：${baidu.status}`)
++  if (!blank(detail?.baiduSkipReason)) lines.push(`- 跳过原因：${detail.baiduSkipReason}`)
++  lines.push('')
++
++  lines.push('## 触发兜底原因')
++  lines.push('')
++  lines.push(`- 触发原因：${gateReasonLabel(detail?.gateReason)}${blank(detail?.gateReason) ? '' : `（${detail.gateReason}）`}`)
++  if (!blank(detail?.gateSentiment)) lines.push(`- 触发时情感：${detail.gateSentiment}`)
++  if (!blank(detail?.gateTag)) lines.push(`- 触发时标签：${detail.gateTag}`)
++  if (!blank(detail?.gateThreshold)) lines.push(`- 阈值：${detail.gateThreshold}`)
++  lines.push('')
++
++  lines.push('## 复核结论')
++  lines.push('')
++  if (!review.available) {
++    lines.push(`- 状态：${review.reason}`)
++    if (review.raw) {
++      lines.push('')
++      lines.push('```')
++      lines.push(review.raw)
++      lines.push('```')
++    }
++  } else if (human) {
++    lines.push(`- 结论来源：人工结论（${docVersionText(doc)}）`)
++    lines.push(`- 结论：${review.decision || NA}`)
++    lines.push(`- 操作人：${review.operator || NA}`)
++    lines.push(`- 标签：${listText(review.tags)}`)
++    lines.push(`- 说明：${review.note || NA}`)
++    lines.push(`- 确认时间：${blank(review.checkedAt) ? NA : fmtTime(review.checkedAt)}`)
++  } else {
++    lines.push(`- 结论来源：DeepSeek 复核（${docVersionText(doc)}）`)
++    lines.push(`- 结论：${review.deepseekDecision || review.decision || NA}`)
++    if (!blank(review.deepseekSentiment)) lines.push(`- 情感：${sentimentText(review.deepseekSentiment)}`)
++    lines.push(`- 标签：${listText(review.deepseekTags && review.deepseekTags.length ? review.deepseekTags : review.tags)}`)
++    lines.push(`- 证据片段：${listText(review.deepseekEvidence)}`)
++    lines.push(`- 说明：${review.deepseekNote || review.note || NA}`)
++    lines.push(`- 是否通过校验：${typeof review.validated === 'boolean' ? (review.validated ? '是' : '否') : NA}`)
++  }
++  lines.push('')
++
++  if (!human) {
++    const later = laterHumanDoc(detail, doc)
++    if (later) {
++      lines.push(`> 注：该任务存在后续人工结论（v${later.version}），本文件仅对应 ${docVersionText(doc)}，未纳入后续改动。`)
++      lines.push('')
++    }
++  }
++  return lines.join('\n')
++}
++
++/** 下载：本地 Blob，不经过后端；UTF-8 显式声明，中文文件名由调用方传入 */
++export function downloadText(filename, text, mime) {
++  const blob = new Blob([text], { type: `${mime};charset=utf-8` })
++  const url = URL.createObjectURL(blob)
++  const a = document.createElement('a')
++  a.href = url
++  a.download = filename
++  document.body.appendChild(a)
++  a.click()
++  a.remove()
++  setTimeout(() => URL.revokeObjectURL(url), 5000)
++}
+--- a/frontend/tests/report-display.test.mjs
++++ b/frontend/tests/report-display.test.mjs
+@@ -0,0 +1,221 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import {
++  reportTypeLabel,
++  modeLabel,
++  validationLabel,
++  validationMeta,
++  fileStateMeta,
++  coreMetrics,
++  conclusionOf,
++  factsOf,
++  analysisOf,
++  severityLabel,
++  trendRows,
++  evidenceRows,
++  comparisonOf,
++  periodOf,
++  scopeOf,
++  degradedOf,
++  isEmptyReport,
++  jobStatusText,
++  validationErrorLabel,
++  waitBlockText,
++  formatPercent
++} from '../src/utils/reportDisplay.mjs'
++
++/** 真实版本 10（SKU 9601 / 2026-11-24 / 8 条评论）的正文结构，字段名照抄后端 */
++const full = {
++  report: {
++    headline: 'SKU 9601 2026-11-24 评论 8 条，负面 2 条，差评率 25.00%',
++    factsSentence: '本期评论 8 条，负面 2 条，差评率 25.00%。',
++    comparison: { available: true, previousDate: '2026-11-23', previous: { T: '8', N: '2', badRateNC: 25.0 }, badRateDelta: 0.0 },
++    metrics: { totalComments: '8', badCount: '2', T: '8', C: '8', N: '2', K: '0', badRateNT: 25.0, badRateNC: 25.0, sentimentCoverage: 1.0 },
++    trend: [
++      { period: '2026-11-18' },
++      { period: '2026-11-20', total: '2', badCount: '0', badRate: 0.0 },
++      { period: '2026-11-24', total: '8', badCount: '2', badRate: 25.0 }
++    ]
++  },
++  analysis: {
++    summary: '本期评论 8 条，负面 2 条。',
++    trend: '与对比期相比基本持平。',
++    risks: [{ title: '差评率维持高位', detail: '…', severity: 'medium' }],
++    evidenceIds: ['57', '27']
++  },
++  metrics: { T: '8', C: '8', N: '2', K: '0', badRateNT: 25.0, badRateNC: 25.0, sentimentCoverage: 1.0 },
++  metricStatus: { T: 'OK', C: 'OK', N: 'OK', K: 'ZERO', 'N/C': 'OK' },
++  conclusion: '本期差评率 25.00%，较对比期 持平 0.00 个百分点（对比期差评率 25.00%）。',
++  range: { start: '2026-11-24', end: '2026-11-24' },
++  zeroComments: false,
++  evidence: [
++    { id: '57', sku: '9601', sentimentLabel: '差评', content: '发热明显，充电慢。', commentDate: '2026-11-24' }
++  ]
++}
++
++test('报告类型与版本模式：已知中文、未知兜底、空值 —', () => {
++  assert.equal(reportTypeLabel('DAILY'), '日报')
++  assert.equal(reportTypeLabel('weekly'), '周报')
++  assert.equal(reportTypeLabel('MONTHLY'), '未知报告类型')
++  assert.equal(reportTypeLabel(''), '—')
++  assert.equal(modeLabel('FULL'), '完整版')
++  assert.equal(modeLabel('BASIC'), '基础版')
++  assert.equal(modeLabel('TURBO'), '未知版本类型')
++  assert.equal(modeLabel(null), '—')
++})
++
++test('校验结论：DEGRADED 是降级不是失败，与版本模式独立', () => {
++  assert.equal(validationLabel('PASSED'), '校验通过')
++  assert.equal(validationLabel('DEGRADED'), '校验降级')
++  assert.equal(validationLabel('FAILED'), '校验未通过')
++  assert.equal(validationLabel('WHATEVER'), '未知校验状态')
++  assert.equal(validationLabel(''), '—')
++  assert.equal(validationMeta('DEGRADED').type, 'warning')
++  assert.equal(validationMeta('PASSED').type, 'success')
++})
++
++test('文件状态：NOT_ENQUEUED 是未生成文件，不能落成「未知」', () => {
++  assert.equal(fileStateMeta('READY').label, '文件已生成')
++  assert.equal(fileStateMeta('NOT_ENQUEUED').label, '未生成文件')
++  assert.equal(fileStateMeta('not_enqueued').label, '未生成文件')
++  assert.equal(fileStateMeta('FAILED').type, 'danger')
++  assert.equal(fileStateMeta('').label, '文件状态未知')
++})
++
++test('核心指标：值与单位来自正文，K 为 0 时说明是真实 0', () => {
++  const rows = coreMetrics(full)
++  const byKey = Object.fromEntries(rows.map((r) => [r.key, r]))
++  assert.equal(byKey.T.value, '8')
++  assert.equal(byKey.C.value, '8')
++  assert.equal(byKey.N.value, '2')
++  assert.equal(byKey.K.value, '0')
++  assert.equal(byKey.K.note, '本期为 0')
++  assert.equal(byKey.NC.value, '25.00%')
++  assert.equal(byKey.NT.value, '25.00%')
++  assert.equal(byKey.COV.value, '100.00%')
++})
++
++test('核心指标：有效评论为 0 时负面占比给原因，不写 0.00%', () => {
++  const zero = { metrics: { T: '0', C: '0', N: '0', K: '0', badRateNC: 0, badRateNT: 0, sentimentCoverage: null }, zeroComments: true }
++  const byKey = Object.fromEntries(coreMetrics(zero).map((r) => [r.key, r]))
++  assert.equal(byKey.NC.value, '—')
++  assert.match(byKey.NC.note, /本期无有效评论，无法计算负面占比/)
++  assert.equal(byKey.NT.value, '—')
++  assert.match(byKey.NT.note, /本期无评论/)
++  assert.equal(byKey.COV.value, '—')
++})
++
++test('核心指标：字段缺失不伪装成 0', () => {
++  const byKey = Object.fromEntries(coreMetrics({ metrics: {} }).map((r) => [r.key, r]))
++  assert.equal(byKey.T.value, '—')
++  assert.equal(byKey.NC.value, '—')
++  assert.match(byKey.NC.note, /未返回/)
++})
++
++test('结论优先级：权威结论 > 事实句 > 旧版内层结论 > headline', () => {
++  assert.match(conclusionOf(full), /本期差评率 25\.00%/)
++  assert.equal(conclusionOf({ factsSentence: '本期评论 8 条' }), '本期评论 8 条')
++  assert.equal(conclusionOf({ report: { conclusion: '旧版结论' } }), '旧版结论')
++  assert.equal(conclusionOf({ headline: '标题句' }), '标题句')
++  assert.equal(conclusionOf({}), '')
++  assert.equal(factsOf(full), '本期评论 8 条，负面 2 条，差评率 25.00%。')
++})
++
++test('分析段：缺失时给空数组/空串，不产生 undefined', () => {
++  const a = analysisOf(full)
++  assert.equal(a.risks.length, 1)
++  assert.equal(a.evidenceIds.length, 2)
++  const empty = analysisOf({})
++  assert.deepEqual(empty.risks, [])
++  assert.equal(empty.summary, '')
++  assert.equal(severityLabel('medium'), '中')
++  assert.equal(severityLabel('critical'), 'critical')
++  assert.equal(severityLabel(''), '风险')
++})
++
++test('趋势行：跳过没有数据的日期，最多 7 行', () => {
++  const rows = trendRows(full)
++  assert.equal(rows.length, 2)
++  assert.equal(rows[1].period, '2026-11-24')
++  assert.equal(rows[1].badRate, '25.00%')
++  const many = { report: { trend: Array.from({ length: 12 }, (_, i) => ({ period: `2026-11-${String(i + 1).padStart(2, '0')}`, total: '1', badCount: '0', badRate: 0 })) } }
++  assert.equal(trendRows(many).length, 7)
++})
++
++test('证据：缺失字段有占位，不渲染 undefined', () => {
++  const rows = evidenceRows({ evidence: [{ id: 57, content: '发热明显' }, {}] , })
++  assert.equal(rows[0].sentiment, '未标注')
++  assert.equal(rows[1].content, '（正文缺失）')
++  assert.equal(rows[1].id, '—')
++  assert.equal(rows[0].date, '')
++})
++
++test('对比期：不可比必须写原因，不能用 0% 代替', () => {
++  assert.match(comparisonOf(full).text, /对比期 2026-11-23/)
++  assert.match(comparisonOf(full).text, /持平 0\.00 个百分点/)
++  const up = comparisonOf({ report: { comparison: { available: true, previousDate: '2026-11-23', previous: { T: '8', N: '2', badRateNC: 25 }, badRateDelta: 12.5 } } })
++  assert.match(up.text, /上升 12\.50/)
++  const no = comparisonOf({ report: { comparison: { available: false, reason: '对比期无数据' } } })
++  assert.equal(no.available, false)
++  assert.match(no.text, /上期不可比：对比期无数据/)
++  assert.equal(comparisonOf({}).available, false)
++})
++
++test('周期与范围：唯一日期不写 2026-11-24 ~ 2026-11-24', () => {
++  assert.equal(periodOf(full, {}), '2026-11-24')
++  assert.equal(periodOf({ range: { start: '2026-11-17', end: '2026-11-23' } }, {}), '2026-11-17 ~ 2026-11-23')
++  assert.equal(periodOf({}, { scopeDetail: { windowStart: '2026-11-17', windowEndExclusive: '2026-11-24' } }), '2026-11-17 ~ 2026-11-24')
++  assert.equal(scopeOf({ scopeDetail: { label: 'SKU 9601' } }, full), 'SKU 9601')
++  assert.equal(scopeOf({ scopeSku: '9601' }, {}), '9601')
++  assert.equal(scopeOf({}, {}), '全盘（不限商品）')
++})
++
++test('降级与空报告：只有真降级才显示原因；0 条评论单独判定', () => {
++  assert.equal(degradedOf(full), '')
++  assert.equal(degradedOf({ degraded: true, degradedReason: 'LEGACY_METRIC_SOURCE' }), 'LEGACY_METRIC_SOURCE')
++  assert.equal(degradedOf({ degraded: true }), '已标记降级，未记录原因')
++  assert.equal(isEmptyReport(full), false)
++  assert.equal(isEmptyReport({ zeroComments: true }), true)
++  assert.equal(isEmptyReport({ metrics: { T: '0' } }), true)
++})
++
++test('任务进度文案：等待数据/生成中/发布/失败 + 模式中文', () => {
++  assert.equal(jobStatusText({ status: 'WAITING_DATA', stage: 'CHECKING_DATA', blocking: 'SPARK_WATERMARK' }), '等待数据 · 检查数据')
++  assert.equal(jobStatusText({ status: 'RUNNING', stage: 'ANALYZING' }), '生成中 · 模型解读')
++  assert.equal(jobStatusText({ status: 'PUBLISHED', mode: 'FULL', versionNo: 2 }), '已发布 · 完整版 v2')
++  assert.equal(jobStatusText({ status: 'PUBLISHED', mode: 'BASIC', versionNo: 1 }), '已发布 · 基础版 v1')
++  assert.equal(jobStatusText({ status: 'FAILED' }), '生成失败')
++  assert.equal(jobStatusText(null), '')
++  assert.match(waitBlockText('SPARK_WATERMARK'), /Spark/)
++  assert.equal(waitBlockText('IMPORT_BATCH'), '导入批次未完成')
++  assert.match(waitBlockText('SOMETHING_NEW'), /SOMETHING_NEW/)
++})
++
++test('校验未通过项：中文结论 + 保留原始码，未知码不吞掉', () => {
++  assert.equal(validationErrorLabel('RISK_WITHOUT_EVIDENCE'), '风险未附证据')
++  assert.equal(validationErrorLabel('BAD_SEVERITY:x'), '其他校验问题（BAD_SEVERITY:x）')
++  assert.equal(validationErrorLabel('EVIDENCE_OUT_OF_RANGE:57@2026-11-24'), '证据超出报告周期（EVIDENCE_OUT_OF_RANGE:57@2026-11-24）')
++  assert.equal(validationErrorLabel(''), '')
++})
++
++test('周期兜底：周报无 range 时按业务日期回推 7 天，日报直接给业务日期', () => {
++  assert.equal(periodOf({}, { bizDate: '2026-11-24', reportType: 'WEEKLY' }), '2026-11-18 ~ 2026-11-24')
++  assert.equal(periodOf({}, { bizDate: '2026-11-24', reportType: 'DAILY' }), '2026-11-24')
++  assert.equal(periodOf({}, {}), '—')
++  // 正文自带 range 时以正文为准
++  assert.equal(periodOf({ range: { start: '2026-11-01', end: '2026-11-07' } }, { bizDate: '2026-11-24' }), '2026-11-01 ~ 2026-11-07')
++})
++
++test('对比期没有日期时明确写「对比期」，不让人读成本期', () => {
++  const text = comparisonOf({ comparison: { available: true, previous: { T: 1, N: 1, badRateNC: 100 } } }).text
++  assert.match(text, /^对比期：/)
++  const withDate = comparisonOf({ comparison: { available: true, previousDate: '2026-11-23', previous: { T: 8 } } }).text
++  assert.match(withDate, /^对比期 2026-11-23/)
++})
++
++test('百分比：非数字给 —，不出现 NaN%', () => {
++  assert.equal(formatPercent(25), '25.00%')
++  assert.equal(formatPercent('0'), '0.00%')
++  assert.equal(formatPercent(null), '—')
++  assert.equal(formatPercent('abc'), '—')
++})
+--- a/frontend/tests/nlp-review-export.test.mjs
++++ b/frontend/tests/nlp-review-export.test.mjs
+@@ -0,0 +1,206 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import {
++  EXPORT_SCHEMA,
++  sourceLabelOf,
++  gateReasonLabel,
++  sanitizeText,
++  parseDoc,
++  pickDoc,
++  exportFileName,
++  buildReviewJson,
++  exportMarkdown
++} from '../src/utils/nlpReviewExport.mjs'
++
++/** 真实任务 1129 的形状：一版 DeepSeek 兜底 + 后续人工结论 */
++const detail = {
++  id: 1129,
++  govVersion: 15,
++  sourceCommentId: 'demo-9601-2026-11-25-9',
++  sku: '9601',
++  sourceKind: 'PROD',
++  status: 'NEED_HUMAN',
++  reviewStatus: 'NEED_HUMAN',
++  content: '整体一般，广告有点多，其他功能正常。',
++  gateReason: 'TAG_UNMAPPED',
++  gateSentiment: '差评',
++  baiduSentiment: '差评',
++  baiduConfidence: 0.988135,
++  baiduSkipReason: null,
++  tags: null,
++  publishTime: '2026-11-25 09:00:00',
++  docs: [
++    {
++      id: 901,
++      version: 1,
++      status: 'NEED_HUMAN',
++      sourceKind: 'DEEPSEEK',
++      model: 'deepseek-chat',
++      createdAt: '2026-11-26T09:09:16.498303',
++      doc: {
++        taskKey: '373a6d0623f47a51',
++        govVersion: 15,
++        sourceCommentId: 'demo-9601-2026-11-25-9',
++        sourceKind: 'PROD',
++        maskedContent: '整体一般，广告有点多，其他功能正常。',
++        triggerReason: 'TAG_UNMAPPED',
++        baidu: { sentiment: '差评', confidence: 0.988135, status: 'DONE' },
++        deepseek: {
++          decision: 'NEED_HUMAN',
++          sentiment: -1,
++          tags: ['广告骚扰'],
++          evidence: ['广告有点多'],
++          note: '评论主诉为广告过多，标签树无对应项，转人工确认。'
++        },
++        javaNote: 'java 校验：标签不在标签树，转人工',
++        validated: false,
++        checkedAt: '2026-11-26T09:09:16.498303'
++      }
++    },
++    {
++      id: 902,
++      version: 2,
++      status: 'PASSED',
++      sourceKind: 'HUMAN',
++      model: null,
++      createdAt: '2026-11-26T10:00:00',
++      doc: { decision: 'PASS', operator: 'hermes', note: '人工确认：广告骚扰', checkedAt: '2026-11-26T10:00:00', tags: ['广告骚扰'] }
++    }
++  ]
++}
++
++test('来源与触发原因：中文化 + 未知兜底 + 空值', () => {
++  assert.equal(sourceLabelOf('DEEPSEEK'), 'DeepSeek 复核')
++  assert.equal(sourceLabelOf('human'), '人工结论')
++  assert.equal(sourceLabelOf('ODD'), '其他来源（ODD）')
++  assert.equal(sourceLabelOf(''), '未记录')
++  assert.equal(gateReasonLabel('TAG_UNMAPPED'), '标签无法映射到标签树')
++  assert.equal(gateReasonLabel('LOW_CONFIDENCE'), '百度置信度低于阈值')
++  assert.equal(gateReasonLabel('NEW_REASON'), '其他复核触发原因（NEW_REASON）')
++  assert.equal(gateReasonLabel(null), '未记录')
++})
++
++test('脱敏：URL、密钥参数、Bearer、堆栈行都清掉', () => {
++  const dirty = [
++    '请求失败：http://127.0.0.1:8080/api/nlp/run?token=abc123&sku=9601',
++    'Authorization: Bearer eyJhbGciOi.xxx.yyy',
++    'java.lang.IllegalStateException: boom',
++    '\tat com.xiaomi.eagle.nlp.DeepSeekReviewService.call(DeepSeekReviewService.java:88)'
++  ].join('\n')
++  const clean = sanitizeText(dirty)
++  assert.doesNotMatch(clean, /127\.0\.0\.1/)
++  assert.doesNotMatch(clean, /abc123/)
++  assert.doesNotMatch(clean, /eyJhbGci/)
++  assert.doesNotMatch(clean, /^\s*at /m)
++  assert.match(clean, /地址已移除/)
++  assert.match(sanitizeText('重试 token=abc123&sku=9601'), /token=\*\*\*/)
++})
++
++test('解析：对象与字符串都支持，坏 JSON 不抛异常', () => {
++  assert.equal(parseDoc({ doc: { a: 1 } }).ok, true)
++  assert.equal(parseDoc({ doc: '{"a":1}' }).ok, true)
++  const bad = parseDoc({ doc: '{not json' })
++  assert.equal(bad.ok, false)
++  assert.equal(bad.raw, '{not json')
++  assert.equal(parseDoc(null).ok, false)
++})
++
++test('版本选择：按 id 精确命中，找不到返回 null（不回落最新版）', () => {
++  assert.equal(pickDoc(detail, 901).version, 1)
++  assert.equal(pickDoc(detail, '902').version, 2)
++  assert.equal(pickDoc(detail, 999), null)
++  assert.equal(pickDoc(detail, ''), null)
++})
++
++test('导出时间带本地时区偏移，不用 UTC 的 toISOString', () => {
++  const now = new Date(2026, 10, 26, 20, 8, 30)
++  const json = buildReviewJson(detail, detail.docs[0], now)
++  assert.match(json.exportedAt, /^2026-11-26T20:08:30[+-]\d{2}:\d{2}$/)
++  const md = exportMarkdown(detail, detail.docs[0], now)
++  assert.match(md, /\| 导出于 \| 2026-11-26 20:08:30 \|/)
++})
++
++test('文件名：任务 + 版本 + 扩展名', () => {
++  assert.equal(exportFileName(detail, detail.docs[0], 'json'), 'nlp-review-1129-v1.json')
++  assert.equal(exportFileName(detail, detail.docs[1], 'md'), 'nlp-review-1129-v2.md')
++  assert.equal(exportFileName({ id: 7 }, { version: null }, 'md'), 'nlp-review-7-v0.md')
++})
++
++test('JSON 导出：带追溯信息，不含 javaNote / taskKey', () => {
++  const json = buildReviewJson(detail, detail.docs[0], new Date('2026-11-26T10:00:00Z'))
++  assert.equal(json.schema, EXPORT_SCHEMA)
++  assert.equal(json.document.taskId, 1129)
++  assert.equal(json.document.docId, 901)
++  assert.equal(json.document.version, 1)
++  assert.equal(json.document.sourceLabel, 'DeepSeek 复核')
++  assert.equal(json.document.generatedAt, '2026-11-26T09:09:16.498303')
++  assert.equal(json.task.sku, '9601')
++  assert.equal(json.baidu.confidence, 0.988135)
++  assert.equal(json.review.deepseekDecision, 'NEED_HUMAN')
++  assert.equal(json.review.deepseekTags[0], '广告骚扰')
++  assert.equal(json.review.triggerReason, 'TAG_UNMAPPED')
++  assert.equal(json.humanConclusion, null)
++  const text = JSON.stringify(json)
++  assert.doesNotMatch(text, /javaNote/)
++  assert.doesNotMatch(text, /taskKey/)
++  assert.match(json.note, /后续人工结论（v2）/)
++})
++
++test('JSON 导出：人工版本单独成块，等于该版本自身内容', () => {
++  const json = buildReviewJson(detail, detail.docs[1])
++  assert.equal(json.document.sourceLabel, '人工结论')
++  assert.equal(json.humanConclusion.decision, 'PASS')
++  assert.equal(json.humanConclusion.operator, 'hermes')
++  assert.equal(json.note, undefined)
++})
++
++test('JSON 导出：坏版本按原文导出并标不可用，不换成另一版', () => {
++  const broken = { ...detail, docs: [{ id: 903, version: 3, sourceKind: 'DEEPSEEK', status: 'FAILED', createdAt: '2026-11-26T11:00:00', doc: '{"unfinished":' }] }
++  const json = buildReviewJson(broken, broken.docs[0])
++  assert.equal(json.document.version, 3)
++  assert.equal(json.review.available, false)
++  assert.match(json.review.reason, /无法解析/)
++  assert.equal(json.review.raw, '{"unfinished":')
++  assert.equal(json.review.deepseekDecision, undefined)
++})
++
++test('Markdown：四个板块齐全，缺失字段写未记录', () => {
++  const md = exportMarkdown(detail, detail.docs[0], new Date('2026-11-26T10:00:00Z'))
++  assert.match(md, /^# NLP 复核文档 · 任务 1129 · v1/m)
++  assert.match(md, /## 版本信息/)
++  assert.match(md, /## 原评论/)
++  assert.match(md, /## 百度初判/)
++  assert.match(md, /## 触发兜底原因/)
++  assert.match(md, /## 复核结论/)
++  assert.match(md, /整体一般，广告有点多/)
++  assert.match(md, /情感：差评/)
++  assert.match(md, /置信度：0\.988135/)
++  assert.match(md, /标签无法映射到标签树（TAG_UNMAPPED）/)
++  assert.match(md, /DeepSeek 复核（v1）/)
++  assert.match(md, /情感：差评（-1）/)
++  assert.match(md, /是否通过校验：否/)
++  assert.match(md, /后续人工结论（v2）/)
++  assert.doesNotMatch(md, /java 校验/)
++})
++
++test('Markdown：人工结论标明来源版本，不混入 DeepSeek 段', () => {
++  const md = exportMarkdown(detail, detail.docs[1])
++  assert.match(md, /结论来源：人工结论（v2）/)
++  assert.match(md, /操作人：hermes/)
++  assert.doesNotMatch(md, /DeepSeek 复核（v2）/)
++})
++
++test('Markdown：空任务字段不产生 undefined / null 字面量', () => {
++  const empty = { id: 5, docs: [{ id: 1, version: 1, sourceKind: 'DEEPSEEK', doc: {} }] }
++  const md = exportMarkdown(empty, empty.docs[0])
++  assert.doesNotMatch(md, /undefined/)
++  assert.doesNotMatch(md, /\bnull\b/)
++  assert.match(md, /未记录/)
++  assert.match(md, /该版本正文没有可导出的业务字段/)
++})
++
++test('Markdown：商品与治理版本写入版本信息表', () => {
++  const md = exportMarkdown(detail, detail.docs[0])
++  assert.match(md, /\| 商品 SKU \| 9601 \|/)
++  assert.match(md, /\| 治理版本 \| 15 \|/)
++})

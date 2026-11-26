@@ -1,0 +1,791 @@
+diff -ruN a/frontend/src/api/index.js b/frontend/src/api/index.js
+--- a/frontend/src/api/index.js	2026-11-26 17:03:52
++++ b/frontend/src/api/index.js	2026-11-26 17:03:52
+@@ -140,12 +140,17 @@
+     }
+     const msg = safeMessage(res?.message, '接口返回异常')
+     ElMessage.error(msg)
+-    return Promise.reject(new Error(msg))
++    // 带状态码：调用方要区分「无授权 403」和「暂时失败」，过去 reject 一个光秃秃的 Error 判断不了
++    const err = new Error(msg)
++    err.status = Number(res?.code) || 0
++    return Promise.reject(err)
+   },
+   (error) => {
+     const msg = safeMessage(error.response?.data?.message || error.message, '网络异常')
+     ElMessage.error(msg)
+-    return Promise.reject(new Error(msg))
++    const err = new Error(msg)
++    err.status = Number(error.response?.status) || Number(error.response?.data?.code) || 0
++    return Promise.reject(err)
+   }
+ )
+ 
+diff -ruN a/frontend/src/components/CommentDrawer.vue b/frontend/src/components/CommentDrawer.vue
+--- a/frontend/src/components/CommentDrawer.vue	1970-01-01 08:00:00
++++ b/frontend/src/components/CommentDrawer.vue	2026-11-26 17:03:52
+@@ -0,0 +1,264 @@
++<template>
++  <!--
++    原评论抽屉：看板三个入口（重点变化 / 趋势选中日期 / 负面问题行）共用。
++    范围来自**最后一次成功查询**的看板请求，抽屉自己不读页面表单，避免「表单改了但图没变」时看错范围。
++  -->
++  <el-drawer
++    :model-value="modelValue"
++    direction="rtl"
++    size="min(560px, 100%)"
++    :close-on-press-escape="false"
++    :destroy-on-close="false"
++    class="comment-drawer"
++    :modal-class="modelValue ? 'comment-drawer-modal is-open' : 'comment-drawer-modal is-closed'"
++    @update:model-value="(v) => emit('update:modelValue', v)"
++    @open="onOpen"
++  >
++    <template #header>
++      <div class="cd-head">
++        <b class="cd-head__title">原评论</b>
++        <span class="cd-head__count">{{ loading && !items.length ? '加载中…' : `共 ${total === null ? '—' : total} 条` }}</span>
++      </div>
++    </template>
++
++    <div class="cd-chips">
++      <el-tag v-for="c in chips" :key="c.key" size="small" effect="plain" :type="c.key === 'sentiment' && scope?.negativeOnly !== false ? 'danger' : 'info'">
++        {{ c.label }}：{{ c.value }}
++      </el-tag>
++      <span class="cd-chips__hint">按看板上次成功查询的范围取数</span>
++    </div>
++
++    <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" class="cd-alert">
++      <template #default>
++        <div class="cd-alert__row">
++          <span>{{ errorHint }}</span>
++          <el-button size="small" type="primary" plain @click="reload">重试</el-button>
++        </div>
++      </template>
++    </el-alert>
++
++    <div v-if="loading && !items.length" class="cd-skeleton">
++      <div v-for="n in 3" :key="n" class="cd-skeleton__row" />
++    </div>
++
++    <el-empty v-else-if="!error && !items.length" :description="emptyText" :image-size="72" />
++
++    <div v-else class="cd-list">
++      <article v-for="item in items" :key="item.commentId || item.officialKey" class="cd-item">
++        <div class="cd-item__head">
++          <span :class="['cd-sent', sentClass(item.sentiment)]">{{ item.sentimentLabel || '未确认' }}</span>
++          <span class="cd-item__sku">{{ item.sku || '—' }}</span>
++          <span class="cd-item__meta">{{ item.source || item.platform || '—' }}</span>
++          <span class="cd-item__time">{{ fmtTime(item.publishTime) }}</span>
++        </div>
++        <p :class="['cd-item__text', { 'is-clamped': longText(item) && !expanded.has(itemKey(item)) }]">
++          {{ item.content || '（正文为空）' }}
++        </p>
++        <div v-if="longText(item)" class="cd-item__more">
++          <el-button link type="primary" size="small" @click="toggle(item)">
++            {{ expanded.has(itemKey(item)) ? '收起' : '展开全文' }}
++          </el-button>
++        </div>
++        <div v-if="tagNames(item).length" class="cd-item__tags">
++          <el-tag v-for="t in tagNames(item)" :key="t" size="small" effect="plain" type="info">{{ t }}</el-tag>
++        </div>
++      </article>
++    </div>
++
++    <div v-if="items.length && items.length < total" class="cd-more">
++      <el-button size="small" :loading="loadingMore" @click="loadMore">加载更多（已显示 {{ items.length }} / {{ total }}）</el-button>
++    </div>
++
++    <template #footer>
++      <div class="cd-foot">
++        <!-- 失败时不报数字：「共 — 条 · 已显示 0 条」会被读成真的没有评论 -->
++        <span v-if="!error" class="cd-foot__sum">
++          共 {{ total === null ? '—' : total }} 条 · 已显示 {{ items.length }} 条
++          <span v-if="truncated" class="cd-foot__warn">（首批最多 {{ pageSize }} 条，继续加载可看更多）</span>
++        </span>
++        <span v-else class="cd-foot__sum">加载失败，未取到评论数</span>
++        <span class="cd-foot__actions">
++          <el-button size="small" @click="close">关闭</el-button>
++          <el-button size="small" type="primary" :disabled="!total" @click="openSearch">在评论搜索中查看全部</el-button>
++        </span>
++      </div>
++    </template>
++  </el-drawer>
++</template>
++
++<script setup>
++import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
++import { useRouter } from 'vue-router'
++import { ElMessage } from 'element-plus'
++import queryApi from '@/api/queryApi'
++import { buildEvidenceRequest, buildSearchQuery, drawerErrorMessage, scopeChips } from '@/utils/commentScope.mjs'
++
++const props = defineProps({
++  modelValue: { type: Boolean, default: false },
++  scope: { type: Object, default: null }
++})
++const emit = defineEmits(['update:modelValue'])
++const router = useRouter()
++
++const pageSize = 20
++const items = ref([])
++const total = ref(null)
++const loading = ref(false)
++const loadingMore = ref(false)
++const error = ref('')
++const errorHint = ref('')
++const expanded = ref(new Set())
++let controller = null
++// 请求代号：快速切换入口时，迟到的响应不许覆盖当前抽屉
++let epoch = 0
++
++const chips = computed(() => (props.scope ? scopeChips(props.scope) : []))
++const emptyText = computed(() => (props.scope?.negativeOnly === false ? '该范围没有评论' : '该范围没有确认负面评论'))
++const truncated = computed(() => items.value.length < (total.value ?? 0))
++const sentClass = (s) => (s === -1 ? 'is-neg' : s === 1 ? 'is-pos' : s === 0 ? 'is-mid' : 'is-unknown')
++
++const itemKey = (item) => item.commentId || item.officialKey
++const longText = (item) => String(item.content || '').length > 120
++function toggle(item) {
++  const key = itemKey(item)
++  const next = new Set(expanded.value)
++  next.has(key) ? next.delete(key) : next.add(key)
++  expanded.value = next
++}
++function tagNames(item) {
++  const tags = item.tags || []
++  return tags.map((t) => (typeof t === 'string' ? t : t?.name || t?.path)).filter(Boolean).slice(0, 4)
++}
++function fmtTime(v) {
++  if (!v) return '—'
++  const d = new Date(v)
++  if (Number.isNaN(d.getTime())) return String(v)
++  const pad = (n) => String(n).padStart(2, '0')
++  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
++}
++
++async function fetchPage(page) {
++  const mine = ++epoch
++  if (controller) controller.abort()
++  controller = new AbortController()
++  page === 1 ? (loading.value = true) : (loadingMore.value = true)
++  error.value = ''
++  try {
++    const data = await queryApi.evidence(buildEvidenceRequest(props.scope, { page, size: pageSize }), { signal: controller.signal })
++    if (mine !== epoch) return
++    const rows = data?.items || []
++    items.value = page === 1 ? rows : [...items.value, ...rows]
++    total.value = Number(data?.total ?? rows.length)
++  } catch (e) {
++    if (mine !== epoch || e?.canceled) return
++    items.value = page === 1 ? [] : items.value
++    total.value = null
++    // 文案映射抽到 commentScope，403 / 断网 / 其他各有断言；失败绝不写成「0 条」
++    error.value = drawerErrorMessage(e)
++    errorHint.value = e?.status === 403
++      ? '当前身份不在该数据集的授权名单里，换用有权限的账号再试。'
++      : '失败不会被当成「0 条」：图表范围没变，可以重试。'
++  } finally {
++    if (mine === epoch) {
++      loading.value = false
++      loadingMore.value = false
++    }
++  }
++}
++
++function onOpen() {
++  if (!props.scope) return
++  expanded.value = new Set()
++  items.value = []
++  total.value = null
++  fetchPage(1)
++}
++function reload() {
++  fetchPage(1)
++}
++function loadMore() {
++  const page = Math.floor(items.value.length / pageSize) + 1
++  fetchPage(page)
++}
++function close() {
++  emit('update:modelValue', false)
++}
++
++function openSearch() {
++  const query = buildSearchQuery(props.scope)
++  const params = Object.fromEntries(Object.entries(query).filter(([, v]) => v !== undefined && v !== null && v !== ''))
++  router.push({ path: '/search', query: params })
++  emit('update:modelValue', false)
++}
++
++// 换入口（同一个抽屉开着但 range 变了）也要重新取数
++watch(() => props.scope, (next, prev) => {
++  if (props.modelValue && next && JSON.stringify(next) !== JSON.stringify(prev)) onOpen()
++})
++
++/**
++ * Esc 自己兜一层：el-drawer 的 close-on-press-escape 依赖焦点在抽屉内，
++ * 从图表按钮点开、请求还没回来时焦点还在 body 上，Esc 会没反应。
++ */
++function onKeydown(e) {
++  if (e.key !== 'Escape' || !props.modelValue) return
++  // 下拉/弹层自己要先吃 Esc，别一起关掉
++  if (e.target?.closest?.('.el-select-dropdown, .el-popper')) return
++  // Esc 只走这一条路径（close-on-press-escape=false）：el-drawer 自带的 Esc 依赖焦点在抽屉内，
++  // 加载中焦点还在图表按钮上就按不灵；两条路径同时关又会把淡出过渡卡住、遮罩留在页面上。
++  e.preventDefault()
++  close()
++}
++
++onMounted(() => {
++  window.addEventListener('keydown', onKeydown, true)
++  if (props.modelValue) onOpen()
++})
++onBeforeUnmount(() => {
++  window.removeEventListener('keydown', onKeydown, true)
++  if (controller) controller.abort()
++})
++</script>
++
++<style>
++/* 抽屉必须盖住右下角「AI 分析师」浮窗（它的 z-index 高于 el-drawer 默认值），
++   否则浮窗正好压在底部「在评论搜索中查看全部」上，点不到。 */
++.comment-drawer-modal { z-index: 3000 !important; }
++/* 兜底：抽屉关闭时遮罩层必须不可见。
++   实测 el-drawer 的淡入/淡出过渡在后台标签页（rAF 被节流）会卡在 enter-from/leave-active，
++   遮罩留在页面上把整页点不动；这里按开关状态直接兜住，不依赖过渡回调。 */
++.comment-drawer-modal.is-closed { display: none !important; }
++</style>
++
++<style scoped>
++.cd-head { display: flex; align-items: baseline; gap: 10px; }
++.cd-head__title { font-size: 15px; color: var(--eagle-text, #111827); }
++.cd-head__count { font-size: 12px; color: var(--eagle-text-2, #6b7280); }
++.cd-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 10px; }
++.cd-chips__hint { font-size: 11.5px; color: #9ca3af; }
++.cd-alert { margin-bottom: 10px; }
++.cd-alert__row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
++.cd-skeleton { display: flex; flex-direction: column; gap: 10px; }
++.cd-skeleton__row { height: 62px; border-radius: 8px; background: linear-gradient(90deg, #f3f4f6 25%, #eceff3 37%, #f3f4f6 63%); background-size: 400% 100%; animation: cd-shine 1.2s ease infinite; }
++@keyframes cd-shine { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
++.cd-list { display: flex; flex-direction: column; }
++.cd-item { padding: 12px 0; border-bottom: 1px solid var(--eagle-border, #eef0f4); }
++.cd-item:last-child { border-bottom: none; }
++.cd-item__head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--eagle-text-2, #6b7280); }
++.cd-sent { padding: 0 6px; border-radius: 4px; font-weight: 600; }
++.cd-sent.is-neg { background: rgba(220, 38, 38, 0.1); color: #dc2626; }
++.cd-sent.is-pos { background: rgba(22, 163, 74, 0.1); color: #16a34a; }
++.cd-sent.is-mid { background: rgba(217, 119, 6, 0.12); color: #d97706; }
++.cd-sent.is-unknown { background: rgba(124, 138, 165, 0.12); color: #7c8aa5; }
++.cd-item__sku { font-weight: 600; color: var(--eagle-text, #111827); }
++.cd-item__time { margin-left: auto; }
++.cd-item__text { margin: 8px 0 0; font-size: 13px; line-height: 1.75; color: #374151; white-space: pre-wrap; word-break: break-word; }
++.cd-item__text.is-clamped { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
++.cd-item__more { margin-top: 2px; }
++.cd-item__tags { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px; }
++.cd-more { padding: 10px 0 4px; text-align: center; }
++.cd-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; }
++.cd-foot__sum { font-size: 12px; color: var(--eagle-text-2, #6b7280); }
++.cd-foot__warn { color: #b45309; }
++.cd-foot__actions { display: flex; gap: 8px; }
++</style>
+diff -ruN a/frontend/src/utils/commentScope.mjs b/frontend/src/utils/commentScope.mjs
+--- a/frontend/src/utils/commentScope.mjs	1970-01-01 08:00:00
++++ b/frontend/src/utils/commentScope.mjs	2026-11-26 17:03:52
+@@ -0,0 +1,126 @@
++/**
++ * 「查看原评论」抽屉的范围构造。
++ *
++ * 为什么单独抽出来：
++ *  1. 抽屉和「在评论搜索中查看全部」必须是同一份筛选，两边各写一遍迟早会漂（比如抽屉按
++ *     publishTime 左闭右开、搜索页按 bizDate 闭区间，差一天就会对不上总数）；
++ *  2. 范围必须来自**最后一次成功查询的看板请求**，不是当前表单——用户改了筛选没查询时，
++ *     点旧图表要按旧图表的范围看评论。
++ */
++
++/** 日期加减（按业务时区当成纯日期，不碰时区偏移）。 */
++export function shiftDay(s, n) {
++  const [y, m, d] = String(s).split('-').map(Number)
++  const date = new Date(Date.UTC(y, (m || 1) - 1, d || 1))
++  date.setUTCDate(date.getUTCDate() + n)
++  return date.toISOString().slice(0, 10)
++}
++
++/** 负向证据口径：metricId N 由后端推出 sentiment=-1；看全部评论用 T（不加情感条件）。 */
++export function evidenceMetric(scope) {
++  return scope?.negativeOnly === false ? 'T' : 'N'
++}
++
++/**
++ * 抽屉请求体。
++ *
++ * scope.query 是看板最后一次成功查询的请求体（含 datasetKey / scopeMode=ALL_PRODUCTS 或 sku /
++ * from / to / platforms）。这里只做三件事：收窄到当天、收窄到单平台、加标签。
++ */
++export function buildEvidenceRequest(scope, { page = 1, size = 20 } = {}) {
++  const q = scope?.query || {}
++  const day = scope?.day || ''
++  const platforms = scope?.platform ? [scope.platform] : (q.platforms || [])
++  const query = {
++    datasetKey: q.datasetKey,
++    granularity: 'day',
++    compare: false,
++    from: day || q.from,
++    // 单日：L6 证据是左闭右开，所以当天必须显式 +1 天，否则会取到空区间
++    to: day ? shiftDay(day, 1) : q.to,
++    platforms
++  }
++  // 商品条件原样带过去：全部商品会话里是 scopeMode=ALL_PRODUCTS（无 sku），单品会话里是 sku
++  if (q.scopeMode) query.scopeMode = q.scopeMode
++  if (q.sku) query.sku = q.sku
++  if (q.spu) query.spu = q.spu
++  if (q.series) query.series = q.series
++  if (q.alias) query.alias = q.alias
++  return {
++    query,
++    metricId: evidenceMetric(scope),
++    tagIds: scope?.tagId === null || scope?.tagId === undefined ? [] : [scope.tagId],
++    page,
++    size
++  }
++}
++
++/**
++ * 评论搜索页的链接参数。
++ *
++ * 搜索接口的日期是 bizDate 闭区间（实测与 publishTime 的日期逐条一致），所以窗口末端要 -1 天；
++ * 情感用「差评」而不是 -1，保持搜索页自己的表单能显示出来。
++ */
++export function buildSearchQuery(scope) {
++  const q = scope?.query || {}
++  const day = scope?.day || ''
++  const from = day || q.from
++  const to = day ? shiftDay(day, 1) : q.to
++  const platforms = scope?.platform ? [scope.platform] : (q.platforms || [])
++  const out = { datasetKey: q.datasetKey, startDate: from, endDate: shiftDay(to, -1) }
++  // 全部商品时**不带** sku：搜索页没有 sku 就是整个数据集（与看板全局范围一致，且后端仍按数据集授权）
++  if (q.sku) out.sku = q.sku
++  if (scope?.negativeOnly !== false) out.sentiment = '差评'
++  if (scope?.tagId !== null && scope?.tagId !== undefined) out.tagId = String(scope.tagId)
++  if (platforms.length) out.platform = platforms.join(',')
++  return out
++}
++
++/** 抽屉顶部的筛选标签（顺序固定：数据集 → 商品 → 平台 → 日期 → 标签 → 情感）。 */
++/**
++ * 抽屉失败态文案。为什么单独抽出来：403 要保留后端原文（「数据集不在授权范围内：ds:…」），
++ * 断网要换成中文，其他错误直接透出；三种都必须显式写出「失败」而不是空列表——
++ * 图表范围没变，空列表会被读成「该范围 0 条评论」。
++ */
++export function drawerErrorMessage(err) {
++  const raw = String(err?.message || '')
++  if (Number(err?.status) === 403) {
++    return /授权/.test(raw) ? raw : '没有该数据集的访问权限'
++  }
++  if (/Network Error|timeout|Failed to fetch/i.test(raw)) {
++    return '原评论加载失败：网络不可用或服务无响应'
++  }
++  return raw || '原评论加载失败'
++}
++
++export function scopeChips(scope) {
++  const q = scope?.query || {}
++  const chips = []
++  chips.push({ key: 'dataset', label: '数据集', value: q.datasetKey || '默认数据集' })
++  chips.push({
++    key: 'scope',
++    label: '商品',
++    value: q.scopeMode === 'ALL_PRODUCTS' ? '全部商品' : (q.sku ? `SKU ${q.sku}` : (q.series ? `系列 ${q.series}` : (q.alias ? `别名 ${q.alias}` : '全部商品')))
++  })
++  const platforms = scope?.platform ? [scope.platform] : (q.platforms || [])
++  chips.push({ key: 'platform', label: '平台', value: platforms.length ? platforms.join(' / ') : '全部平台' })
++  chips.push({
++    key: 'date',
++    label: '日期',
++    value: scope?.day ? scope.day : `${q.from} ~ ${shiftDay(q.to, -1)}`
++  })
++  if (scope?.tagId !== null && scope?.tagId !== undefined) {
++    chips.push({ key: 'tag', label: '标签', value: scope?.tagLabel || `#${scope.tagId}` })
++  }
++  chips.push({
++    key: 'sentiment',
++    label: '情感',
++    value: scope?.negativeOnly === false ? '全部情感' : '只看负面'
++  })
++  return chips
++}
++
++/** 一句话范围（标题右侧、搜索页范围条都用同一份）。 */
++export function describeScope(scope) {
++  return scopeChips(scope).map((c) => `${c.label} ${c.value}`).join(' · ')
++}
+diff -ruN a/frontend/src/views/Dashboard.vue b/frontend/src/views/Dashboard.vue
+--- a/frontend/src/views/Dashboard.vue	2026-11-26 17:03:52
++++ b/frontend/src/views/Dashboard.vue	2026-11-26 17:03:52
+@@ -49,6 +49,11 @@
+       <div class="change-strip__title">
+         <el-icon :size="16"><WarningFilled /></el-icon>
+         <span>重点变化</span>
++        <el-button
++          link type="primary" size="small" class="change-strip__cta"
++          :disabled="!primaryIssue"
++          @click="openPrimaryIssueComments"
++        >查看原评论</el-button>
+       </div>
+       <div v-if="changes.length" class="change-strip__items">
+         <div v-for="c in changes" :key="c.metricId" class="change-chip">
+@@ -59,6 +64,8 @@
+           <span class="muted">{{ c.previous }} → {{ c.current }} · 样本 {{ c.sample }}</span>
+           <span v-if="c.driver" class="change-chip__driver">{{ c.driver }}</span>
+           <el-button link type="primary" size="small" @click="openDrill({ type: 'metric', label: c.label })">查看证据</el-button>
++          <!-- 重点变化入口：负面类指标用负面证据口径，其余按该指标口径看原始评论 -->
++          <el-button link type="primary" size="small" @click="openMetricComments(c)">查看原评论</el-button>
+         </div>
+       </div>
+       <div v-else-if="baseline?.status === 'UNAVAILABLE'" class="change-strip__empty">
+@@ -169,7 +176,10 @@
+           @chart-click="onTrendClick"
+         >
+           <template #extra>
+-            <button type="button" class="link-hint" @click="drillLatest">点日期查看当天评论</button>
++            <el-button v-if="selectedDay" link type="primary" size="small" @click="openDayComments">
++              查看原评论 · {{ selectedDay.slice(5) }}{{ selectedDayNegative ? '（负面）' : '' }}
++            </el-button>
++            <button v-else type="button" class="link-hint" @click="drillLatest">点日期查看当天评论</button>
+           </template>
+         </ChartPanel>
+ 
+@@ -178,6 +188,9 @@
+           title-tip="数字为负面条数，问题名下方是负面率。两期同一标签版本、同一商品与平台范围，先取候选并集再排序；多标签评论会同时计入多个问题。点任一行查看评论。"
+         >
+           <template #extra>
++            <el-button link type="primary" size="small" :disabled="!primaryIssue" @click="openPrimaryIssueComments">
++              查看原评论
++            </el-button>
+             <el-radio-group v-model="issueSort" size="small">
+               <el-radio-button label="total">按总量</el-radio-button>
+               <el-radio-button label="delta">按增量</el-radio-button>
+@@ -214,6 +227,13 @@
+                 </span>
+               </template>
+             </el-table-column>
++            <el-table-column label="操作" width="92" align="right">
++              <template #default="{ row }">
++                <el-button link type="primary" size="small" @click.stop="openComments({ tagId: row.tagId, tagLabel: row.name })">
++                  查看原评论
++                </el-button>
++              </template>
++            </el-table-column>
+           </el-table>
+         </ChartPanel>
+       </div>
+@@ -517,6 +537,8 @@
+       </template>
+     </el-drawer>
+ 
++    <!-- 原评论抽屉：三个入口共用；关掉仍留在原图表位置 -->
++    <CommentDrawer v-model="commentOpen" :scope="commentScope" />
+   </div>
+ </template>
+ 
+@@ -527,6 +549,7 @@
+ import QueryFilterBar from '@/components/QueryFilterBar.vue'
+ import DataStatusBar from '@/components/DataStatusBar.vue'
+ import ChartPanel from '@/components/ChartPanel.vue'
++import CommentDrawer from '@/components/CommentDrawer.vue'
+ import NlpReviewCard from '@/components/NlpReviewCard.vue'
+ import InfoTip from '@/components/InfoTip.vue'
+ import { ElMessage } from 'element-plus'
+@@ -702,6 +725,12 @@
+ 
+ // 下钻：同一选中范围（日期/标签/平台）驱动证据，点「返回总览」清空
+ const drill = reactive({ type: '', date: '', tagId: null, platform: '', label: '' })
++// 最后一次成功查询的请求体 + 趋势上选中的日期（「查看原评论」要按这个日期收窄）
++const submittedQuery = ref(null)
++const selectedDay = ref('')
++const selectedDayNegative = ref(false)
++const commentOpen = ref(false)
++const commentScope = ref(null)
+ const drillEvidence = ref(null)
+ const drillLoading = ref(false)
+ const drillError = ref('')
+@@ -1086,6 +1115,11 @@
+     if (my !== epoch) return
+     topics.value = data
+     lastFailed.value = false
++    // 原评论抽屉的范围基准：只有成功返回过，才知道图上是哪一份范围
++    submittedQuery.value = body
++    // 范围变了，旧选中日期不属于新图，留着会让人从旧日期打开评论
++    selectedDay.value = ''
++    selectedDayNegative.value = false
+     // 记住提交时的选择：摘要据此判断「待查询」与「已生效」是否已经不同
+     submittedScope.value = pendingScopeText.value
+     resolution.value = data?.resolution || null
+@@ -1145,6 +1179,12 @@
+   if (!payload || payload.dataIndex === undefined) return
+   const point = (trend.value.points || [])[payload.dataIndex]
+   if (!point?.bucket) return
++  // 从「负面」系列点进来才标只看负面；点总量柱不能替用户加上负面条件
++  selectedDay.value = String(point.bucket).slice(0, 10)
++  selectedDayNegative.value = /负面/.test(String(payload.seriesName || ''))
++  // 点一天只更新「查看原评论 · 某天」这个入口，不再顺带打开同屏证据表：
++  // 两个面板同时出现会让人分不清哪块是主路径（同屏证据表保留给「点日期查看当天评论」和问题行）
++  return
+   openDrill({ type: 'day', date: String(point.bucket).slice(0, 10), label: String(point.bucket).slice(0, 10) })
+ }
+ 
+@@ -1187,6 +1227,55 @@
+ }
+ 
+ /** 趋势右上角动作：没有具体日期时落到最近一个有点且有数据的日期 */
++/**
++ * 三个「查看原评论」入口共用：范围一律取**最后一次成功查询**的看板请求体，
++ * 不取当前表单（表单改了没查询时，点旧图表要按旧图表看）。
++ */
++function openComments(extra = {}) {
++  if (!topics.value || !submittedQuery.value) {
++    ElMessage.warning('先让看板查询成功一次，再看原评论')
++    return
++  }
++  commentScope.value = {
++    query: submittedQuery.value,
++    day: '',
++    tagId: null,
++    tagLabel: '',
++    platform: '',
++    negativeOnly: true,
++    ...extra
++  }
++  commentOpen.value = true
++}
++
++/** 重点变化入口：沿用看板范围 + 当前最需要看的负面问题标签 */
++/** 单个变化条目的入口：负面类指标（N / N/T / PSI）用负面证据口径，其余按该指标口径看 */
++function openMetricComments(change) {
++  const negative = ['N', 'N/T', 'PSI'].includes(String(change?.metricId || ''))
++  openComments({ negativeOnly: negative, label: change?.label || '' })
++}
++
++function openPrimaryIssueComments() {
++  const issue = primaryIssue.value
++  if (!issue) {
++    ElMessage.info('当前范围没有负面问题可下钻')
++    return
++  }
++  openComments({ tagId: issue.tagId, tagLabel: issue.name })
++}
++
++function openDayComments() {
++  if (!selectedDay.value) {
++    ElMessage.info('先在趋势上点一天')
++    return
++  }
++  openComments({
++    day: selectedDay.value,
++    negativeOnly: selectedDayNegative.value,
++    label: `${selectedDay.value}${selectedDayNegative.value ? ' · 负面' : ''}`
++  })
++}
++
+ function drillLatest() {
+   const points = (trend.value.points || []).filter((p) => p.total !== null && p.total !== undefined)
+   const last = points[points.length - 1]
+@@ -1400,6 +1489,7 @@
+   font-weight: 600;
+   color: #1f2937;
+ }
++.change-strip__cta { margin-left: 4px; }
+ .change-strip__items { display: flex; flex-wrap: wrap; gap: 8px; }
+ .change-chip {
+   display: flex;
+diff -ruN a/frontend/src/views/Search.vue b/frontend/src/views/Search.vue
+--- a/frontend/src/views/Search.vue	2026-11-26 17:03:52
++++ b/frontend/src/views/Search.vue	2026-11-26 17:03:52
+@@ -57,6 +57,10 @@
+       </el-tag>
+       <el-tag v-else type="info" effect="plain" size="small">批次：不限（数据集 + 日期）</el-tag>
+       <el-tag effect="plain" size="small">{{ dateRange?.[0] }} ~ {{ dateRange?.[1] }}</el-tag>
++      <el-tag effect="plain" size="small">商品：{{ sku || '全部商品' }}</el-tag>
++      <el-tag v-if="platformFilter" effect="plain" size="small">平台：{{ platformFilter }}</el-tag>
++      <el-tag v-if="sentiment" effect="plain" size="small" type="danger">只看{{ sentiment }}</el-tag>
++      <el-tag v-if="tagId" effect="plain" size="small" type="warning">标签 #{{ tagId }}</el-tag>
+       <span class="muted">列表、翻页、导出使用同一范围</span>
+     </div>
+ 
+@@ -161,6 +165,8 @@
+ const options = ref({ categories: [], channels: [], skus: [] })
+ // 导入页「查评论」带来的批次：精确匹配，列表/翻页/导出必须同一范围（null = 不限批次）
+ const batchNo = ref(null)
++// 看板「原评论」抽屉跳过来时带上的平台（对应 ES 的 source 字段，逗号分隔可多值）
++const platformFilter = ref('')
+ // 请求标识：快速切日期/筛选时，旧响应回来不得覆盖当前页
+ let searchEpoch = 0
+ // 范围条显示本次实际查询的数据集：链接里带了就以链接为准，否则用当前演示数据集
+@@ -220,6 +226,7 @@
+       sku: sku.value || undefined,
+       datasetKey: route.query.datasetKey ? String(route.query.datasetKey) : dataset.value?.datasetKey,
+       batchNo: batchNo.value || undefined,
++      platform: platformFilter.value || undefined,
+       sentiment: sentimentValue(),
+       startDate: dateRange.value?.[0],
+       endDate: dateRange.value?.[1],
+@@ -253,6 +260,7 @@
+ function reset() {
+   keyword.value = ''
+   batchNo.value = null
++  platformFilter.value = ''
+   tagId.value = null
+   categoryId.value = null
+   channelId.value = null
+@@ -272,6 +280,7 @@
+     sku: sku.value || undefined,
+     datasetKey: route.query.datasetKey ? String(route.query.datasetKey) : dataset.value?.datasetKey,
+     batchNo: batchNo.value || undefined,
++    platform: platformFilter.value || undefined,
+     sentiment: sentimentValue(),
+     startDate: dateRange.value?.[0],
+     endDate: dateRange.value?.[1]
+@@ -289,6 +298,7 @@
+   channelId.value = q.channelId ? Number(q.channelId) : null
+   sku.value = q.sku ? String(q.sku) : null
+   batchNo.value = q.batchNo ? String(q.batchNo) : null
++  platformFilter.value = q.platform ? String(q.platform) : ''
+   sentiment.value = ['差评', '中评', '好评'].includes(q.sentiment) ? String(q.sentiment) : ''
+   if (q.startDate && q.endDate) {
+     dateRange.value = [String(q.startDate), String(q.endDate)]
+diff -ruN a/frontend/tests/comment-scope.test.mjs b/frontend/tests/comment-scope.test.mjs
+--- a/frontend/tests/comment-scope.test.mjs	1970-01-01 08:00:00
++++ b/frontend/tests/comment-scope.test.mjs	2026-11-26 17:03:52
+@@ -0,0 +1,132 @@
++/**
++ * 「查看原评论」抽屉 / 评论搜索跳转的范围一致性。
++ *
++ * 这里锁死的是最容易漂的几处：
++ *  - 单日必须 from=day、to=day+1（L6 证据左闭右开），搜索页 endDate=day（bizDate 闭区间）；
++ *  - 全部商品会话不许偷偷塞 sku，单品会话必须把 sku 带过去；
++ *  - 负面入口用 metricId=N（后端推 sentiment=-1），看全部用 T；
++ *  - 平台收窄优先于看板的多平台。
++ */
++import { test } from 'node:test'
++import assert from 'node:assert/strict'
++import {
++  buildEvidenceRequest,
++  buildSearchQuery,
++  drawerErrorMessage,
++  scopeChips,
++  shiftDay
++} from '../src/utils/commentScope.mjs'
++
++const globalQuery = {
++  datasetKey: 'ds:美妆:official',
++  scopeMode: 'ALL_PRODUCTS',
++  from: '2026-11-19',
++  to: '2026-11-26',
++  platforms: []
++}
++const skuQuery = {
++  datasetKey: 'ds:美妆:official',
++  sku: '9601',
++  from: '2026-11-19',
++  to: '2026-11-26',
++  platforms: []
++}
++
++test('shiftDay 跨月跨年不跑偏', () => {
++  assert.equal(shiftDay('2026-11-30', 1), '2026-12-01')
++  assert.equal(shiftDay('2026-12-31', 1), '2027-01-01')
++  assert.equal(shiftDay('2026-11-01', -1), '2026-10-31')
++})
++
++test('全局范围：证据请求保留 ALL_PRODUCTS 且不带 sku', () => {
++  const body = buildEvidenceRequest({ query: globalQuery, negativeOnly: true })
++  assert.equal(body.query.scopeMode, 'ALL_PRODUCTS')
++  assert.equal(body.query.sku, undefined)
++  assert.equal(body.query.from, '2026-11-19')
++  assert.equal(body.query.to, '2026-11-26')
++  assert.equal(body.metricId, 'N')
++  assert.deepEqual(body.tagIds, [])
++  assert.equal(body.page, 1)
++})
++
++test('单品范围：sku 带过去，不冒充全局', () => {
++  const body = buildEvidenceRequest({ query: skuQuery })
++  assert.equal(body.query.sku, '9601')
++  assert.equal(body.query.scopeMode, undefined)
++})
++
++test('选中某一天：左闭右开要 +1 天，但搜索页是闭区间只到当天', () => {
++  const ev = buildEvidenceRequest({ query: globalQuery, day: '2026-11-24' })
++  assert.equal(ev.query.from, '2026-11-24')
++  assert.equal(ev.query.to, '2026-11-25')
++
++  const sc = buildSearchQuery({ query: globalQuery, day: '2026-11-24' })
++  assert.equal(sc.startDate, '2026-11-24')
++  assert.equal(sc.endDate, '2026-11-24')
++})
++
++test('不选日期时两边覆盖同一窗口（看板 to 是开区间，搜索 endDate 要 -1 天）', () => {
++  const ev = buildEvidenceRequest({ query: globalQuery })
++  const sc = buildSearchQuery({ query: globalQuery })
++  assert.equal(ev.query.from, sc.startDate)
++  assert.equal(shiftDay(ev.query.to, -1), sc.endDate)
++})
++
++test('负面入口：证据用 N、搜索用差评；点总量柱则不加负面条件', () => {
++  assert.equal(buildEvidenceRequest({ query: globalQuery, negativeOnly: true }).metricId, 'N')
++  assert.equal(buildSearchQuery({ query: globalQuery, negativeOnly: true }).sentiment, '差评')
++  assert.equal(buildEvidenceRequest({ query: globalQuery, negativeOnly: false }).metricId, 'T')
++  assert.equal(buildSearchQuery({ query: globalQuery, negativeOnly: false }).sentiment, undefined)
++})
++
++test('标签与平台：标签进 tagIds/tagId，收窄的平台优先于看板平台', () => {
++  const scope = { query: { ...globalQuery, platforms: ['app', 'http'] }, tagId: 42, tagLabel: '卡粉', platform: 'http' }
++  const ev = buildEvidenceRequest(scope)
++  assert.deepEqual(ev.tagIds, [42])
++  assert.deepEqual(ev.query.platforms, ['http'])
++
++  const sc = buildSearchQuery(scope)
++  assert.equal(sc.tagId, '42')
++  assert.equal(sc.platform, 'http')
++
++  // 没有收窄时把看板的多个平台一起带过去，不能只带第一个
++  const both = buildSearchQuery({ query: { ...globalQuery, platforms: ['app', 'http'] } })
++  assert.equal(both.platform, 'app,http')
++})
++
++test('搜索跳转不带 sku 就是整个数据集；带 sku 时不能带 scopeMode', () => {
++  const g = buildSearchQuery({ query: globalQuery })
++  assert.equal(g.sku, undefined)
++  assert.equal(g.scopeMode, undefined)
++  assert.equal(g.datasetKey, 'ds:美妆:official')
++
++  const s = buildSearchQuery({ query: skuQuery })
++  assert.equal(s.sku, '9601')
++  assert.equal(s.scopeMode, undefined)
++})
++
++test('抽屉标签说清范围（全部商品 ≠ SKU）', () => {
++  const all = scopeChips({ query: globalQuery, negativeOnly: true }).map((c) => `${c.label}:${c.value}`)
++  assert.deepEqual(all, ['数据集:ds:美妆:official', '商品:全部商品', '平台:全部平台', '日期:2026-11-19 ~ 2026-11-25', '情感:只看负面'])
++
++  const one = scopeChips({ query: skuQuery, day: '2026-11-24', tagId: 7, tagLabel: '异味', negativeOnly: false })
++    .map((c) => `${c.label}:${c.value}`)
++  assert.deepEqual(one, ['数据集:ds:美妆:official', '商品:SKU 9601', '平台:全部平台', '日期:2026-11-24', '标签:异味', '情感:全部情感'])
++})
++
++test('失败文案：403 保留数据集原文，断网转中文，空错误也有话说', () => {
++  // 后端 403 正文就是「数据集不在授权范围内：ds:…」，丢掉它就不知道是哪个数据集没权限
++  const denied = Object.assign(new Error('数据集不在授权范围内：ds:other:official'), { status: 403 })
++  assert.equal(drawerErrorMessage(denied), '数据集不在授权范围内：ds:other:official')
++
++  // 没有原文时不能把后端报文原样露出去，给一句能照着做的话
++  const bare = Object.assign(new Error('Request failed with status code 403'), { status: 403 })
++  assert.equal(drawerErrorMessage(bare), '没有该数据集的访问权限')
++
++  // axios 网络层是英文，直接显示等于没提示
++  assert.equal(drawerErrorMessage(new Error('Network Error')), '原评论加载失败：网络不可用或服务无响应')
++  assert.equal(drawerErrorMessage(new Error('timeout of 15000ms exceeded')), '原评论加载失败：网络不可用或服务无响应')
++
++  // 任何失败都要有文案，绝不能渲染成空列表让人以为 0 条
++  assert.equal(drawerErrorMessage(undefined), '原评论加载失败')
++})

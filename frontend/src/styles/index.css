@@ -1,0 +1,836 @@
+:root {
+  /* ---------------- 品牌原色（深空科技版，四色是唯一来源） ---------------- */
+  --vm-void: #080d17;      /* 深空黑：左侧导航、深色品牌底 */
+  --vm-void-2: #0d1729;    /* 深空黑渐深一档，用于导航渐变收尾 */
+  --vm-blue: #315dda;      /* 认知蓝：主按钮、链接、选中、主数据系列 */
+  --vm-cyan: #4cbad9;      /* 声纹青：辅助数据系列、声纹图形、图表高亮 */
+  --vm-mist: #a1f4ef;      /* 感知白：深底标志亮点与轻量强调 */
+  --vm-ink: #16213a;       /* 浅底正文：比纯黑柔和，和深空黑同族 */
+  --vm-ink-2: #5b6b86;
+  --vm-bg: #f4f6fa;        /* 数据工作区底 */
+  --vm-card: #ffffff;
+  --vm-border: #e4e9f2;
+
+  /* ---------------- 语义变量 ---------------- */
+  --vm-good: #16a34a;
+  --vm-mid: #d97706;
+  --vm-bad: #dc2626;
+  --vm-warn: #c2410c;
+  --vm-unknown: #7c8aa5;
+
+  /* ---------------- 旧变量全部映射到品牌 token ----------------
+     页面里已有的 var(--eagle-*) 不用逐个改就跟随新品牌；
+     新增代码请直接用 --vm-*，不要再写死色值。 */
+  --eagle-navy: var(--vm-void);
+  --eagle-navy-2: var(--vm-void-2);
+  --eagle-primary: var(--vm-blue);
+  --eagle-teal: var(--vm-cyan);
+  --eagle-orange: #ea6a12;
+  --eagle-good: var(--vm-good);
+  --eagle-mid: var(--vm-mid);
+  --eagle-bad: var(--vm-bad);
+  --eagle-bg: var(--vm-bg);
+  --eagle-card: var(--vm-card);
+  --eagle-border: var(--vm-border);
+  --eagle-text: var(--vm-ink);
+  --eagle-text-2: var(--vm-ink-2);
+  --eagle-radius: 10px;
+  --eagle-shadow: 0 1px 2px rgba(8, 13, 23, 0.04), 0 6px 18px rgba(8, 13, 23, 0.06);
+
+  /* ---------------- Element Plus 主题（必须放在 element-plus/dist/index.css 之后生效） ---------------- */
+  --el-color-primary: #315dda;
+  --el-color-primary-light-3: #6f8ee5;
+  --el-color-primary-light-5: #98aeee;
+  --el-color-primary-light-7: #c1cdf6;
+  --el-color-primary-light-8: #d6def9;
+  --el-color-primary-light-9: #eaeffc;
+  --el-color-primary-dark-2: #274bb0;
+  --el-color-success: var(--vm-good);
+  --el-color-warning: var(--vm-mid);
+  --el-color-danger: var(--vm-bad);
+  --el-color-info: var(--vm-unknown);
+  --el-text-color-primary: var(--vm-ink);
+  --el-text-color-regular: #3c4a63;
+  --el-border-color: var(--vm-border);
+  --el-border-color-light: #ebeff7;
+  --el-border-radius-base: 8px;
+  --el-font-size-base: 14px;
+}
+
+/* 键盘焦点必须看得见：Element Plus 默认把 outline 去掉，深色导航里更看不见 */
+:focus-visible {
+  outline: 2px solid var(--vm-cyan);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: 'PingFang SC', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif;
+  background: var(--eagle-bg);
+  color: var(--eagle-text);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------------- 布局 ---------------- */
+
+.eagle-layout {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.eagle-sidebar {
+  width: 244px;
+  flex-shrink: 0;
+  background: radial-gradient(120% 60% at 50% -10%, rgba(76, 186, 217, 0.16), transparent 62%),
+    linear-gradient(180deg, var(--vm-void) 0%, var(--vm-void-2) 100%);
+  display: flex;
+  flex-direction: column;
+  color: #fff;
+}
+
+.eagle-logo {
+  height: 66px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 16px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.eagle-logo__mark {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.eagle-logo__mark img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.eagle-logo__text {
+  min-width: 0;
+}
+
+.eagle-logo__text b {
+  display: block;
+  font-size: 15.5px;
+  font-weight: 650;
+  letter-spacing: 0.2px;
+  line-height: 1.2;
+  color: #f2f7ff;
+}
+
+/* 标语只在展开侧栏显示，窄栏和 favicon 只放图形 */
+.eagle-logo__slogan {
+  display: block;
+  margin-top: 3px;
+  font-size: 7.5px;
+  letter-spacing: 1.1px;
+  color: rgba(161, 244, 239, 0.58);
+  white-space: nowrap;
+}
+
+.eagle-menu {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 10px 20px;
+}
+
+.eagle-menu__group {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.35);
+  padding: 14px 12px 6px;
+  letter-spacing: 1px;
+}
+
+.eagle-menu__item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 2px;
+  border-radius: 8px;
+  color: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  font-size: 13.5px;
+  transition: all 0.18s ease;
+  text-decoration: none;
+}
+
+.eagle-menu__item:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+
+.eagle-menu__item.is-active {
+  position: relative;
+  background: linear-gradient(90deg, rgba(49, 93, 218, 0.92), rgba(76, 186, 217, 0.55));
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgba(49, 93, 218, 0.26);
+}
+
+.eagle-menu__item.is-active::before {
+  content: '';
+  position: absolute;
+  left: -10px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 3px;
+  height: 18px;
+  border-radius: 0 3px 3px 0;
+  background: var(--vm-mist);
+}
+
+.eagle-menu__item:focus-visible {
+  outline: 2px solid var(--vm-cyan);
+  outline-offset: -2px;
+}
+
+.eagle-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.eagle-header {
+  height: 60px;
+  flex-shrink: 0;
+  background: #fff;
+  border-bottom: 1px solid var(--eagle-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 22px;
+}
+
+.eagle-header__title {
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.eagle-header__title small {
+  font-size: 12px;
+  color: var(--eagle-text-2);
+  font-weight: 400;
+  margin-left: 10px;
+}
+
+.eagle-header__right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.eagle-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 22px 28px;
+}
+
+/* ---------------- 卡片 ---------------- */
+
+.eagle-card {
+  background: var(--eagle-card);
+  border: 1px solid var(--eagle-border);
+  border-radius: var(--eagle-radius);
+  box-shadow: var(--eagle-shadow);
+}
+
+.eagle-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--eagle-border);
+}
+
+.eagle-card__title {
+  font-size: 14.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.eagle-card__title::before {
+  content: '';
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--eagle-primary);
+}
+
+.eagle-card__body {
+  padding: 16px 18px;
+}
+
+/* ---------------- 指标卡 ---------------- */
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+/* 首排 5 张（PSI + 原四项）：宽屏一行排满，窄屏退回 auto-fit 的自动换行 */
+.metric-grid--core {
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+}
+
+/* 首屏四卡，列数由 Dashboard 的 auto-fit 决定（2×2 / 4 列），这里不再写死 5 列 */
+
+.metric-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: #fff;
+  border: 1px solid var(--eagle-border);
+  border-radius: var(--eagle-radius);
+  padding: 16px 18px;
+  box-shadow: var(--eagle-shadow);
+  overflow: hidden;
+}
+
+.metric-card__icon {
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--eagle-primary);
+}
+
+.metric-card__body { flex: 1; min-width: 0; }
+
+.metric-card__foot .is-emphasis {
+  color: var(--eagle-bad);
+  font-weight: 600;
+}
+
+/* 页面头部说明条 */
+.dialog-note {
+  margin: 6px 0 12px;
+  font-size: 12.5px;
+  color: #6b7280;
+}
+.panel-hint {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 12px;
+  font-size: 12.5px;
+  color: #6b7280;
+}
+.alert-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.page-note {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  background: #f7f9fc;
+  border: 1px solid var(--eagle-border);
+  border-radius: var(--eagle-radius);
+  padding: 12px 16px;
+  font-size: 12px;
+  color: var(--eagle-text-2);
+  line-height: 1.7;
+  margin-bottom: 14px;
+}
+
+/* 右上角强调徽标 */
+.notice-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 16px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: #fff1f0;
+  color: #cf1322;
+  border: 1px solid #ffccc7;
+}
+
+.notice-badge.is-warn {
+  background: #fff7ed;
+  color: #b45309;
+  border: 1px solid #fed7aa;
+}
+
+.metric-card::after {
+  content: '';
+  position: absolute;
+  right: -18px;
+  top: -18px;
+  width: 74px;
+  height: 74px;
+  border-radius: 50%;
+  background: var(--metric-color, rgba(49, 93, 218, 0.08));
+}
+
+.metric-card__label {
+  font-size: 12.5px;
+  color: var(--eagle-text-2);
+  margin-bottom: 8px;
+  position: relative;
+  z-index: 1;
+}
+
+.metric-card__value {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.5px;
+  position: relative;
+  z-index: 1;
+}
+
+.metric-card__value small {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--eagle-text-2);
+  margin-left: 3px;
+}
+
+.metric-card__foot {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--eagle-text-2);
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  line-height: 1.5;
+}
+
+.metric-card__delta {
+  font-weight: 600;
+}
+
+.metric-card__delta.up {
+  color: var(--eagle-good);
+}
+
+.metric-card__delta.down {
+  color: var(--eagle-bad);
+}
+
+/* ---------------- 栅格 ---------------- */
+
+.grid {
+  display: grid;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.grid-2 {
+  /* 2:1 也要 minmax(0,...)：否则左侧趋势 canvas 的 min-content 会吃掉右侧问题榜 */
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+}
+
+/* minmax(0,1fr) 而不是 1fr：图表 canvas 的 min-content 会把 1fr 撑成整行宽 */
+.grid-1-1 {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.grid-3 {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+
+/* 1280 桌面仍要 2:1 并排；只有更窄才落成一列 */
+@media (max-width: 1100px) {
+  .grid-2,
+  .grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 1:1 两块（趋势 / 主要负面问题）在 1180px 以上并排：1280 的桌面上也要左右分栏，
+   否则首屏只剩趋势，问题清单被挤到第二屏。 */
+@media (max-width: 1180px) {
+  .grid-1-1 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---------------- 筛选条 ---------------- */
+
+.filter-bar {
+  background: #fff;
+  border: 1px solid var(--eagle-border);
+  border-radius: var(--eagle-radius);
+  box-shadow: var(--eagle-shadow);
+  padding: 14px 18px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.filter-bar__item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.filter-bar__label {
+  font-size: 13px;
+  color: var(--eagle-text-2);
+  white-space: nowrap;
+}
+
+/* ---------------- 徽标 ---------------- */
+
+.sent-tag {
+  display: inline-block;
+  padding: 2px 9px;
+  border-radius: 20px;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+}
+
+.sent-tag.good {
+  background: rgba(22, 163, 74, 0.12);
+  color: var(--eagle-good);
+}
+
+.sent-tag.mid {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+.sent-tag.bad {
+  background: rgba(239, 68, 68, 0.12);
+  color: var(--eagle-bad);
+}
+
+.tag-chip {
+  display: inline-block;
+  padding: 1px 8px;
+  margin: 2px 4px 2px 0;
+  border-radius: 4px;
+  font-size: 12px;
+  background: #edf1fc;
+  color: #2f4a8f;
+  border: 1px solid #dbe3f8;
+}
+
+.level-badge {
+  display: inline-block;
+  min-width: 18px;
+  height: 18px;
+  line-height: 18px;
+  text-align: center;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--eagle-primary);
+}
+
+.level-badge.lv1 {
+  background: var(--vm-blue);
+}
+
+.level-badge.lv2 {
+  background: var(--vm-cyan);
+}
+
+.level-badge.lv3 {
+  background: #ea6a12;
+}
+
+.level-badge.lv4 {
+  background: #6d5bd0;
+}
+
+/* ---------------- 表格 ---------------- */
+
+.el-table {
+  font-size: 13px;
+}
+
+.el-table th.el-table__cell {
+  background: #f6f8fd !important;
+  color: #46536b;
+  font-weight: 600;
+}
+
+.rank-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: #eef1f6;
+  color: #6b7280;
+  font-weight: 700;
+  font-size: 12px;
+}
+
+.rank-cell.top1 {
+  background: #ea6a12;
+  color: #fff;
+}
+
+.rank-cell.top2 {
+  background: #f59e0b;
+  color: #fff;
+}
+
+.rank-cell.top3 {
+  background: var(--vm-blue);
+  color: #fff;
+}
+
+.psi-bar {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: #eef1f6;
+  overflow: hidden;
+  min-width: 80px;
+}
+
+.psi-bar__fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  border-radius: 3px;
+}
+
+.chart-box {
+  width: 100%;
+  height: 320px;
+}
+
+.chart-box.tall {
+  height: 420px;
+}
+
+.chart-box.short {
+  height: 240px;
+}
+
+.empty-tip {
+  padding: 40px 0;
+  text-align: center;
+  color: var(--eagle-text-2);
+  font-size: 13px;
+}
+
+.comment-cell {
+  max-width: 460px;
+  line-height: 1.55;
+  color: #374151;
+}
+
+.comment-cell mark {
+  background: rgba(76, 186, 217, 0.22);
+  color: #1f5f75;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.scroll-x {
+  overflow-x: auto;
+}
+
+.kv-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 8px 16px;
+  font-size: 13px;
+}
+
+.kv-list dt {
+  color: var(--eagle-text-2);
+}
+
+.kv-list dd {
+  margin: 0;
+  font-weight: 500;
+}
+
+
+/* ---------------- 导航折叠（只留图形） ---------------- */
+
+.eagle-layout.is-collapsed .eagle-sidebar {
+  width: 72px;
+}
+
+.eagle-layout.is-collapsed .eagle-logo {
+  justify-content: center;
+  padding: 0;
+}
+
+.eagle-layout.is-collapsed .eagle-logo__text,
+.eagle-layout.is-collapsed .eagle-menu__item span,
+.eagle-layout.is-collapsed .eagle-menu__group {
+  display: none;
+}
+
+.eagle-layout.is-collapsed .eagle-menu__item {
+  justify-content: center;
+  padding: 10px 0;
+}
+
+.eagle-layout.is-collapsed .eagle-menu__item.is-active::before {
+  left: -10px;
+}
+
+.eagle-sidebar__toggle {
+  height: 40px;
+  margin: 6px 10px 4px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(255, 255, 255, 0.62);
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: all 0.18s ease;
+}
+
+.eagle-sidebar__toggle:hover {
+  background: rgba(76, 186, 217, 0.16);
+  color: #fff;
+  border-color: rgba(76, 186, 217, 0.4);
+}
+
+/* ---------------- 深色区（页头/抽屉/浮层）与品牌统一 ---------------- */
+
+.eagle-header {
+  box-shadow: 0 1px 0 rgba(8, 13, 23, 0.02);
+}
+
+.el-button--primary {
+  --el-button-bg-color: var(--vm-blue);
+  --el-button-border-color: var(--vm-blue);
+  --el-button-hover-bg-color: #3f6ce4;
+  --el-button-hover-border-color: #3f6ce4;
+  --el-button-active-bg-color: #274bb0;
+  --el-button-active-border-color: #274bb0;
+  font-weight: 500;
+}
+
+.el-button--primary:hover,
+.el-button--primary:focus-visible {
+  box-shadow: 0 4px 14px rgba(49, 93, 218, 0.28);
+}
+
+.el-select__wrapper.is-focused,
+.el-input__wrapper.is-focus {
+  box-shadow: 0 0 0 1px var(--vm-blue) inset, 0 0 0 3px rgba(76, 186, 217, 0.18);
+}
+
+.el-pagination.is-background .el-pager li.is-active {
+  background-color: var(--vm-blue);
+}
+
+.el-tabs__item.is-active,
+.el-menu-item.is-active {
+  color: var(--vm-blue);
+}
+
+.el-dialog,
+.el-drawer {
+  border-radius: 14px;
+}
+
+.el-popper.is-light {
+  border-color: var(--vm-border);
+}
+
+.el-table__row.current-row > td.el-table__cell,
+.el-table__body tr:hover > td.el-table__cell {
+  background: #f3f7ff !important;
+}
+
+/* 状态语义：颜色 + 文字/图标一起用，没颜色也能读 */
+.vm-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.vm-status::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.vm-status.is-good { color: var(--vm-good); }
+.vm-status.is-mid { color: var(--vm-mid); }
+.vm-status.is-bad { color: var(--vm-bad); }
+.vm-status.is-warn { color: var(--vm-warn); }
+.vm-status.is-unknown { color: var(--vm-unknown); }
+
+/* 窄屏：侧栏收成图标栏，内容区留白收紧 */
+@media (max-width: 960px) {
+  .eagle-sidebar {
+    width: 72px;
+  }
+  .eagle-sidebar .eagle-logo__text,
+  .eagle-sidebar .eagle-menu__item span,
+  .eagle-sidebar .eagle-menu__group {
+    display: none;
+  }
+  .eagle-sidebar .eagle-menu__item {
+    justify-content: center;
+    padding: 10px 0;
+  }
+  .eagle-content {
+    padding: 14px 12px 22px;
+  }
+  .eagle-header {
+    padding: 0 12px;
+  }
+  .eagle-header__title small {
+    display: none;
+  }
+}
