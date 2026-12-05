@@ -108,19 +108,27 @@ public class L6FactsAssembler implements AiFactsAssembler {
             metricContractVersion = route.metricContractVersion();
             try {
                 MetricService.MetricRequest request = l6Request();
-                MetricModels.MetricComputation current = metricService.compute(route.context(), request);
+                // 如果 G3 已经直连 L6 算出了主指标快照，直接复用同一次聚合结果，避免重复查 ES。
+                MetricModels.MetricComputation current = (state != null && state.primaryComputation() != null)
+                        ? state.primaryComputation()
+                        : metricService.compute(route.context(), request);
                 // 权威值覆盖 + 允许数字集合重建：引擎自己的数字从此不再参与校验
                 overrideMetrics(metrics, allowed, current, overrides, missing);
                 resultVersion = current.snapshot().resultVersion();
-                // 引擎自报的条数与 L6 同范围对不上（真机：引擎 0 条 / L6 8 条）：它的正文、图表、证据都不能交付
-                if (engineNumbersDisagree(answer.metrics(), metrics)) {
+                // 仅非直连 L6 的旧引擎产物才检查自报数字是否与 L6 冲突
+                if ((state == null || !state.usedL6Direct()) && engineNumbersDisagree(answer.metrics(), metrics)) {
                     missing.add(AnswerGate.ENGINE_SCOPE_STALE);
                 }
                 // 图表直接用这次 L6 计算的逐日点：与指标同一次查询、同一个 resultVersion，
                 // 不需要再信任旧引擎另算一条曲线。
                 l6Charts = dailyCharts(current);
                 if (needsConditional(route)) {
-                    AiV2Models.ConditionalOutcome outcome = evaluateT002(route, request, current, state);
+                    AiV2Models.ConditionalOutcome existingT002 = state == null ? null : state.conditionals().stream()
+                            .filter(item -> AiV2Models.ConditionalOutcome.RULE_T002.equals(item.ruleId()))
+                            .findFirst().orElse(null);
+                    AiV2Models.ConditionalOutcome outcome = existingT002 != null
+                            ? existingT002
+                            : evaluateT002(route, request, current, state);
                     conditionals.removeIf(item -> AiV2Models.ConditionalOutcome.RULE_T002.equals(item.ruleId()));
                     conditionals.add(outcome);
                 }
@@ -144,10 +152,14 @@ public class L6FactsAssembler implements AiFactsAssembler {
             missing.add(NO_SCOPE_NOTE);
         }
 
-        // 窗口一致时，L6 逐日点和引擎已经算好的迷你图一起交付。
-        // 只留 L6 时，排名条、标签饼会被换成一根评论量折线，页面又变回只有一句话。
+        // 窗口一致时，L6 逐日点和引擎已经算好的迷你图一起交付（若引擎已直接来自 L6，避免重复放 l6-daily）。
         List<Map<String, Object>> charts = new ArrayList<>(l6Charts);
-        charts.addAll(answer.chartSeries());
+        for (Map<String, Object> chart : answer.chartSeries()) {
+            if (!l6Charts.isEmpty() && chart != null && "l6-daily".equals(chart.get("key"))) {
+                continue;
+            }
+            charts.add(chart);
+        }
         List<String> evidence = answer.evidenceIds();
         boolean stale = missing.contains(AnswerGate.ENGINE_SCOPE_STALE);
         if (route != null && route.intent() != null && route.intent().startDate() != null) {

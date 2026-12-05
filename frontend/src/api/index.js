@@ -189,26 +189,6 @@ export const searchApi = {
   comments: (params) => http.get('/search/comments', { params: buildQuery(params) })
 }
 
-
-/** 竞品分析：我方 1 款商品 vs 竞品 1 款商品的口碑对比 */
-export const competitiveApi = {
-  dims: () => http.get('/competitive/dims'),
-  overview: (params) => http.get('/competitive/overview', { params: buildQuery(params) }),
-  trend: (params) => http.get('/competitive/trend', { params: buildQuery(params) }),
-  issues: (params) => http.get('/competitive/issues', { params: buildQuery(params) })
-}
-
-/** 历史对比：同一产品 / 同一品牌在日 / 月 / 年三个粒度上的口碑差异 */
-export const historyApi = {
-  compare: (params) => http.get('/history/compare', { params: buildQuery(params) })
-}
-
-/** 数据管理：数据质量概览与关键词出现统计 */
-export const workbenchApi = {
-  quality: (params) => http.get('/workbench/quality', { params: buildQuery(params) }),
-  keywords: (params) => http.get('/workbench/keywords', { params: buildQuery(params) })
-}
-
 /** 预警中心：异常概览、差评问题聚类、处置队列 */
 export const warningApi = {
   summary: (params) => http.get('/warning/summary', { params: buildQuery(params) }),
@@ -233,12 +213,6 @@ export const scheduleApi = {
   remove: (id) => http.delete(`/schedule/cron/${id}`, { headers: adminHeaders() }),
   toggle: (id, enabled) => http.post(`/schedule/cron/${id}/toggle`, !!enabled, { headers: adminHeaders() }),
   runNow: (id) => http.post(`/schedule/cron/${id}/run`, null, { headers: adminHeaders() })
-}
-
-/** 员工看板：整体负面趋势与机型问题增长榜 */
-export const employeeApi = {
-  negativeTrend: (params) => http.get('/dashboard/negative-trend', { params: buildQuery(params) }),
-  problemGrowth: (params) => http.get('/dashboard/problem-growth', { params: buildQuery(params) })
 }
 
 export const dimensionApi = {
@@ -377,7 +351,6 @@ export const collectApi = {
 
 export default http
 
-export const monitoringApi = { workspace: params => http.get('/monitoring/workspace', { params: buildQuery(params) }) }
 export const caseApi = {
  list: params => http.get('/cases',{params:buildQuery(params)}),
  detail: id => http.get(`/cases/${id}`),

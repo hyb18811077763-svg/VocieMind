@@ -11,6 +11,7 @@ import com.xiaomi.eagle.ai.prompt.AiPromptBundle;
 import com.xiaomi.eagle.ai.prompt.AiRuntimeSettings;
 import com.xiaomi.eagle.ai.v2.AiEventJournal;
 import com.xiaomi.eagle.ai.v2.AiExecutionKernel;
+import com.xiaomi.eagle.ai.v2.AiNarrativeCorrector;
 import com.xiaomi.eagle.ai.v2.AiProductScopePort;
 import com.xiaomi.eagle.ai.v2.AiRequestExecutor;
 import com.xiaomi.eagle.ai.v2.AiRequestService;
@@ -19,6 +20,7 @@ import com.xiaomi.eagle.ai.v2.AiResultSink;
 import com.xiaomi.eagle.ai.v2.AiRouteDraftStore;
 import com.xiaomi.eagle.ai.v2.AiConfigPinner;
 import com.xiaomi.eagle.ai.v2.AiSessionGate;
+import com.xiaomi.eagle.ai.v2.AiV2Router;
 import com.xiaomi.eagle.ai.v2.AnswerGate;
 import com.xiaomi.eagle.ai.v2.ConditionalTriggerGate;
 import com.xiaomi.eagle.ai.v2.DegradingRouteDraftStore;
@@ -29,6 +31,11 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.data.redis.connection.RedisPassword;
+import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
+import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 import java.time.Duration;
@@ -89,25 +96,59 @@ public class AiV2Configuration {
     }
 
     /**
-     * 草案存储：默认内存（Redis 等价语义），MySQL 作为降级目标。
-     * {@code ai.v2.draft-store=mysql} 时直接把 MySQL 当主存储（多实例部署用）。
+     * 草案存储：支持 memory / mysql / redis。
+     * {@code redis} 时建立 Lettuce 连接并包装 {@link DegradingRouteDraftStore}，不可用自动降级 MySQL。
      */
     @Bean
     @org.springframework.context.annotation.Primary
     public AiRouteDraftStore aiV2RouteDraftStore(JpaAiRouteDraftStore jpa,
-                                                @Value("${eagle.ai.v2.draft-store:memory}") String mode) {
+                                                @Value("${eagle.ai.v2.draft-store:memory}") String mode,
+                                                @Value("${eagle.ai.v2.draft-ttl-minutes:15}") long draftTtlMinutes,
+                                                @Value("${eagle.ai.v2.redis.host:127.0.0.1}") String redisHost,
+                                                @Value("${eagle.ai.v2.redis.port:6379}") int redisPort,
+                                                @Value("${eagle.ai.v2.redis.password:}") String redisPassword,
+                                                @Value("${eagle.ai.v2.redis.database:0}") int redisDb,
+                                                @Value("${eagle.ai.v2.redis.timeout-ms:1500}") long redisTimeoutMs) {
         if ("mysql".equalsIgnoreCase(mode)) {
             return new DegradingRouteDraftStore(jpa, new InMemoryAiRouteDraftStore());
         }
+        if ("redis".equalsIgnoreCase(mode)) {
+            RedisStandaloneConfiguration standalone = new RedisStandaloneConfiguration(redisHost, redisPort);
+            standalone.setDatabase(redisDb);
+            if (redisPassword != null && !redisPassword.isBlank()) {
+                standalone.setPassword(RedisPassword.of(redisPassword));
+            }
+            LettuceClientConfiguration clientCfg = LettuceClientConfiguration.builder()
+                    .commandTimeout(Duration.ofMillis(Math.max(200L, redisTimeoutMs)))
+                    .build();
+            LettuceConnectionFactory factory = new LettuceConnectionFactory(standalone, clientCfg);
+            factory.afterPropertiesSet();
+            StringRedisTemplate template = new StringRedisTemplate(factory);
+            template.afterPropertiesSet();
+            RedisAiRouteDraftStore redisStore = new RedisAiRouteDraftStore(
+                    template, Duration.ofMinutes(Math.max(1, draftTtlMinutes)));
+            return new DegradingRouteDraftStore(redisStore, jpa);
+        }
         return new DegradingRouteDraftStore(new InMemoryAiRouteDraftStore(), jpa);
+    }
+
+    @Bean
+    @org.springframework.context.annotation.Primary
+    public com.xiaomi.eagle.ai.v2.AiAnswerEngine aiV2AnswerEngine(
+            V2ReActAnswerEngine v2Engine,
+            LegacyAiAnswerEngine legacyEngine,
+            @Value("${eagle.ai.v2.native-engine:true}") boolean nativeEngine) {
+        return nativeEngine ? v2Engine : legacyEngine;
     }
 
     @Bean
     public AiRequestService aiV2RequestService(AiRequestStore store, AiEventJournal journal,
                                                AiSessionGate sessionGate, RouteScopeGate routeGate,
                                                AiRouteDraftStore drafts, AiConfigPinner pinner,
-                                               AiResultSink sink, AiActiveRunRegistry registry) {
-        return new AiRequestService(store, journal, sessionGate, routeGate, drafts, pinner, sink, registry);
+                                               AiResultSink sink, AiActiveRunRegistry registry,
+                                               @Value("${eagle.ai.v2.router-enabled:true}") boolean routerEnabled) {
+        return new AiRequestService(store, journal, sessionGate, routeGate, drafts, pinner, sink, registry,
+                Instant::now, routerEnabled);
     }
 
     @Bean
@@ -117,9 +158,14 @@ public class AiV2Configuration {
                                         RouteScopeGate routeGate, AnswerGate answerGate,
                                         AiRouteDraftStore drafts, AiConfigPinner pinner,
                                         AiActiveRunRegistry registry,
-                                        @Value("${eagle.ai.v2.draft-ttl-minutes:15}") long draftTtlMinutes) {
+                                        AiV2Router router,
+                                        AiNarrativeCorrector corrector,
+                                        @Value("${eagle.ai.v2.router-enabled:true}") boolean routerEnabled,
+                                        @Value("${eagle.ai.v2.draft-ttl-minutes:15}") long draftTtlMinutes,
+                                        @Value("${eagle.ai.v2.max-clarification-rounds:3}") int maxClarifyRounds) {
         return new AiExecutionKernel(store, journal, sink, engine, facts, routeGate, answerGate, drafts,
-                pinner, registry, Instant::now, Duration.ofMinutes(Math.max(1, draftTtlMinutes)), 1);
+                pinner, registry, Instant::now, Duration.ofMinutes(Math.max(1, draftTtlMinutes)), 1,
+                routerEnabled ? router : null, corrector, maxClarifyRounds);
     }
 
     @Bean(name = "aiV2Executor", destroyMethod = "shutdown")

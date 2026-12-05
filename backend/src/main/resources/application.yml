@@ -15,6 +15,9 @@ spring:
       - org.springframework.boot.autoconfigure.mongo.MongoAutoConfiguration
       - org.springframework.boot.autoconfigure.data.mongo.MongoDataAutoConfiguration
       - org.springframework.boot.autoconfigure.data.mongo.MongoRepositoriesAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisReactiveAutoConfiguration
+      - org.springframework.boot.autoconfigure.data.redis.RedisRepositoriesAutoConfiguration
   datasource:
     url: jdbc:h2:file:./data/eagle-beauty;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_ON_EXIT=FALSE
     driver-class-name: org.h2.Driver
@@ -470,9 +473,19 @@ eagle:
     v2:
       # SSE 连接超时（毫秒）：只影响订阅连接，不含执行；断线不取消运行。
       sse-timeout-ms: ${EAGLE_AI_V2_SSE_TIMEOUT_MS:60000}
-      # 补参草案主存储：memory=进程内（Redis 等价语义），mysql=直接落库（多实例部署）。
+      # 补参草案主存储：memory=进程内（Redis 等价语义），mysql=直接落库，redis=真实 Redis Lua 原子存储（不可用降级 MySQL）。
       draft-store: ${EAGLE_AI_V2_DRAFT_STORE:memory}
       draft-ttl-minutes: ${EAGLE_AI_V2_DRAFT_TTL_MINUTES:15}
+      native-engine: ${EAGLE_AI_V2_NATIVE_ENGINE:true}
+      router-enabled: ${EAGLE_AI_V2_ROUTER_ENABLED:true}
+      router-timeout-ms: ${EAGLE_AI_V2_ROUTER_TIMEOUT_MS:4000}
+      max-clarification-rounds: ${EAGLE_AI_V2_MAX_CLARIFY_ROUNDS:3}
+      redis:
+        host: ${EAGLE_AI_V2_REDIS_HOST:127.0.0.1}
+        port: ${EAGLE_AI_V2_REDIS_PORT:6379}
+        password: ${EAGLE_AI_V2_REDIS_PASSWORD:}
+        database: ${EAGLE_AI_V2_REDIS_DATABASE:0}
+        timeout-ms: ${EAGLE_AI_V2_REDIS_TIMEOUT_MS:1500}
     # 兼容旧配置名：只在文档里说明映射到 request-timeout-ms，不保留第二套生效优先级
   # Nacos 配置中心（只读订阅提示词与运行参数）：默认关闭，关闭时不创建客户端、不连远端
   nacos:

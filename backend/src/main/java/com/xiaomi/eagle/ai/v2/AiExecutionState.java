@@ -1,16 +1,22 @@
 package com.xiaomi.eagle.ai.v2;
 
 import com.xiaomi.eagle.ai.agentscope.AiRunContext;
+import com.xiaomi.eagle.metrics.MetricModels;
+import com.xiaomi.eagle.metrics.MetricPolicy;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * G3 执行状态：工具尝试、结果、条件判定、预算预占、deadline、取消的统一视图。
+ * G3 执行状态：工具尝试、可信指标、证据、条件判定、请求内复用、预算预占、deadline、取消的统一视图。
  *
  * <p>预算不在各处各算一遍：{@link #tryStartTool} 直接向 {@link AiRunContext} 原子预占，
  * 取消/超时/次数耗尽都在同一把锁下判定，模型无法通过并行调用或重试绕过上限。
@@ -26,6 +32,23 @@ public final class AiExecutionState {
     private final List<AiV2Models.ToolAttempt> attempts = Collections.synchronizedList(new ArrayList<>());
     private final List<AiV2Models.ConditionalOutcome> conditionals =
             Collections.synchronizedList(new ArrayList<>());
+
+    /** 请求内工具结果复用缓存（key = tool|canonicalArgs|dataView）。 */
+    private final Map<String, Map<String, Object>> toolResultCache = new ConcurrentHashMap<>();
+    private final Set<String> executedTasks = Collections.synchronizedSet(new LinkedHashSet<>());
+    private final Map<String, Object> trustedMetrics = Collections.synchronizedMap(new LinkedHashMap<>());
+    private final List<Map<String, Object>> chartSeries = Collections.synchronizedList(new ArrayList<>());
+    private final List<Map<String, Object>> evidenceRows = Collections.synchronizedList(new ArrayList<>());
+    private final Set<String> evidenceIds = Collections.synchronizedSet(new LinkedHashSet<>());
+    private final List<Map<String, Object>> negativeTags = Collections.synchronizedList(new ArrayList<>());
+    private final List<Map<String, Object>> rankingRows = Collections.synchronizedList(new ArrayList<>());
+    private final AtomicBoolean trendCompleted = new AtomicBoolean(false);
+    private final AtomicBoolean usedL6Direct = new AtomicBoolean(false);
+
+    private volatile MetricModels.MetricComputation primaryComputation;
+    private volatile MetricModels.MetricComputation previousComputation;
+    private volatile MetricPolicy.PolicyVerdict trendPolicyVerdict;
+    private volatile Map<String, Object> finalizedDraft;
 
     public AiExecutionState(AiRunContext context) {
         this.context = context;
@@ -96,8 +119,171 @@ public final class AiExecutionState {
 
     public void addConditional(AiV2Models.ConditionalOutcome outcome) {
         if (outcome != null) {
-            conditionals.add(outcome);
+            synchronized (conditionals) {
+                conditionals.removeIf(item -> item.ruleId().equals(outcome.ruleId()));
+                conditionals.add(outcome);
+            }
         }
+    }
+
+    public Map<String, Object> cachedToolResult(String cacheKey) {
+        return cacheKey == null ? null : toolResultCache.get(cacheKey);
+    }
+
+    public void cacheToolResult(String cacheKey, Map<String, Object> result) {
+        if (cacheKey != null && result != null) {
+            toolResultCache.put(cacheKey, Collections.unmodifiableMap(new LinkedHashMap<>(result)));
+        }
+    }
+
+    public void markTaskExecuted(String taskId) {
+        if (taskId != null && !taskId.isBlank()) {
+            executedTasks.add(taskId);
+        }
+    }
+
+    public Set<String> executedTasks() {
+        synchronized (executedTasks) {
+            return Set.copyOf(executedTasks);
+        }
+    }
+
+    public void markUsedL6Direct() {
+        usedL6Direct.set(true);
+    }
+
+    public boolean usedL6Direct() {
+        return usedL6Direct.get();
+    }
+
+    public MetricModels.MetricComputation primaryComputation() {
+        return primaryComputation;
+    }
+
+    public void recordPrimaryComputation(MetricModels.MetricComputation computation) {
+        if (computation != null) {
+            this.primaryComputation = computation;
+            this.usedL6Direct.set(true);
+        }
+    }
+
+    public MetricModels.MetricComputation previousComputation() {
+        return previousComputation;
+    }
+
+    public void recordPreviousComputation(MetricModels.MetricComputation computation) {
+        if (computation != null) {
+            this.previousComputation = computation;
+        }
+    }
+
+    public MetricPolicy.PolicyVerdict trendPolicyVerdict() {
+        return trendPolicyVerdict;
+    }
+
+    public boolean trendCompleted() {
+        return trendCompleted.get();
+    }
+
+    public void recordTrendPolicy(MetricPolicy.PolicyVerdict verdict) {
+        this.trendPolicyVerdict = verdict;
+        this.trendCompleted.set(true);
+    }
+
+    public void markTrendCompleted() {
+        this.trendCompleted.set(true);
+    }
+
+    public void putTrustedMetrics(Map<String, Object> metrics) {
+        if (metrics != null && !metrics.isEmpty()) {
+            trustedMetrics.putAll(metrics);
+        }
+    }
+
+    public Map<String, Object> trustedMetrics() {
+        synchronized (trustedMetrics) {
+            return Map.copyOf(trustedMetrics);
+        }
+    }
+
+    public void addChartSeries(Map<String, Object> chart) {
+        if (chart != null && !chart.isEmpty()) {
+            chartSeries.add(Collections.unmodifiableMap(new LinkedHashMap<>(chart)));
+        }
+    }
+
+    public List<Map<String, Object>> chartSeries() {
+        synchronized (chartSeries) {
+            return List.copyOf(chartSeries);
+        }
+    }
+
+    public void addEvidenceRows(List<Map<String, Object>> rows, List<String> ids) {
+        if (rows != null && !rows.isEmpty()) {
+            rows.forEach(row -> evidenceRows.add(Collections.unmodifiableMap(new LinkedHashMap<>(row))));
+        }
+        if (ids != null) {
+            ids.stream().filter(id -> id != null && !id.isBlank()).forEach(evidenceIds::add);
+        }
+    }
+
+    public List<Map<String, Object>> evidenceRows() {
+        synchronized (evidenceRows) {
+            return List.copyOf(evidenceRows);
+        }
+    }
+
+    public List<String> evidenceIds() {
+        synchronized (evidenceIds) {
+            return List.copyOf(evidenceIds);
+        }
+    }
+
+    public void setNegativeTags(List<Map<String, Object>> tags) {
+        synchronized (negativeTags) {
+            negativeTags.clear();
+            if (tags != null) {
+                tags.forEach(t -> negativeTags.add(Collections.unmodifiableMap(new LinkedHashMap<>(t))));
+            }
+        }
+    }
+
+    public List<Map<String, Object>> negativeTags() {
+        synchronized (negativeTags) {
+            return List.copyOf(negativeTags);
+        }
+    }
+
+    public void setRankingRows(List<Map<String, Object>> rows) {
+        synchronized (rankingRows) {
+            rankingRows.clear();
+            if (rows != null) {
+                rows.forEach(r -> rankingRows.add(Collections.unmodifiableMap(new LinkedHashMap<>(r))));
+            }
+        }
+    }
+
+    public List<Map<String, Object>> rankingRows() {
+        synchronized (rankingRows) {
+            return List.copyOf(rankingRows);
+        }
+    }
+
+    public synchronized boolean finalizeOnce(Map<String, Object> draft) {
+        if (finalizedDraft != null || draft == null) {
+            return false;
+        }
+        finalizedDraft = Collections.unmodifiableMap(new LinkedHashMap<>(draft));
+        return true;
+    }
+
+    public Map<String, Object> finalizedDraft() {
+        return finalizedDraft;
+    }
+
+    public boolean hasAnyTrustedFact() {
+        return primaryComputation != null || !trustedMetrics.isEmpty() || !evidenceIds.isEmpty()
+                || !chartSeries.isEmpty() || !negativeTags.isEmpty() || !rankingRows.isEmpty();
     }
 
     public List<AiV2Models.ToolAttempt> attempts() {
@@ -139,6 +325,8 @@ public final class AiExecutionState {
         map.put("toolCalls", toolStarts());
         map.put("attempts", attempts());
         map.put("conditionals", conditionals());
+        map.put("executedTasks", executedTasks());
+        map.put("usedL6Direct", usedL6Direct());
         map.put("remainingMs", remainingMillis());
         map.put("cancelled", cancelled());
         map.put("blockReason", blockReason());

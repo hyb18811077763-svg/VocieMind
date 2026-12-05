@@ -3,6 +3,7 @@ package com.xiaomi.eagle.ai.v2;
 import lombok.extern.slf4j.Slf4j;
 
 import java.time.Instant;
+import java.util.Optional;
 
 /**
  * 草案存储降级壳：主存储（Redis/内存）不可用时回落 MySQL，并把降级事实记录在 claim 结果里。
@@ -30,6 +31,16 @@ public class DegradingRouteDraftStore implements AiRouteDraftStore {
         } catch (RuntimeException e) {
             degrade("save", e);
             return fallback.save(draft);
+        }
+    }
+
+    @Override
+    public Optional<AiV2Models.ClarificationDraft> peek(String sessionId, Instant now) {
+        try {
+            return primary.peek(sessionId, now);
+        } catch (RuntimeException e) {
+            degrade("peek", e);
+            return fallback.peek(sessionId, now);
         }
     }
 

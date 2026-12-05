@@ -77,6 +77,23 @@ public class InMemoryAiRouteDraftStore implements AiRouteDraftStore {
         return Optional.ofNullable(drafts.get(sessionId));
     }
 
+    @Override
+    public Optional<AiV2Models.ClarificationDraft> peek(String sessionId, Instant now) {
+        if (sessionId == null) {
+            return Optional.empty();
+        }
+        AiV2Models.ClarificationDraft draft = drafts.get(sessionId);
+        if (draft == null) {
+            return Optional.empty();
+        }
+        Instant at = now == null ? clock.get() : now;
+        if (draft.expired(at)) {
+            drafts.remove(sessionId, draft);
+            return Optional.empty();
+        }
+        return Optional.of(draft);
+    }
+
     public int size() {
         return drafts.size();
     }

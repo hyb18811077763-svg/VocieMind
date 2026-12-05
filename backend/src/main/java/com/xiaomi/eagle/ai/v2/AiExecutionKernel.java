@@ -56,13 +56,16 @@ public class AiExecutionKernel {
     private final Supplier<Instant> clock;
     private final Duration draftTtl;
     private final int maxCorrections;
+    private final AiV2Router router;
+    private final AiNarrativeCorrector corrector;
+    private final int maxClarificationRounds;
 
     public AiExecutionKernel(AiRequestStore store, AiEventJournal journal, AiResultSink sink,
                              AiAnswerEngine engine, AiFactsAssembler factsAssembler, RouteScopeGate routeGate,
                              AnswerGate answerGate, AiRouteDraftStore drafts, AiConfigPinner pinner,
                              AiActiveRunRegistry registry, Supplier<Instant> clock) {
         this(store, journal, sink, engine, factsAssembler, routeGate, answerGate, drafts, pinner, registry,
-                clock, Duration.ofMinutes(15), 1);
+                clock, Duration.ofMinutes(15), 1, null, null, 3);
     }
 
     public AiExecutionKernel(AiRequestStore store, AiEventJournal journal, AiResultSink sink,
@@ -70,6 +73,16 @@ public class AiExecutionKernel {
                              AnswerGate answerGate, AiRouteDraftStore drafts, AiConfigPinner pinner,
                              AiActiveRunRegistry registry, Supplier<Instant> clock, Duration draftTtl,
                              int maxCorrections) {
+        this(store, journal, sink, engine, factsAssembler, routeGate, answerGate, drafts, pinner, registry,
+                clock, draftTtl, maxCorrections, null, null, 3);
+    }
+
+    public AiExecutionKernel(AiRequestStore store, AiEventJournal journal, AiResultSink sink,
+                             AiAnswerEngine engine, AiFactsAssembler factsAssembler, RouteScopeGate routeGate,
+                             AnswerGate answerGate, AiRouteDraftStore drafts, AiConfigPinner pinner,
+                             AiActiveRunRegistry registry, Supplier<Instant> clock, Duration draftTtl,
+                             int maxCorrections, AiV2Router router, AiNarrativeCorrector corrector,
+                             int maxClarificationRounds) {
         this.store = store;
         this.journal = journal;
         this.sink = sink;
@@ -83,6 +96,9 @@ public class AiExecutionKernel {
         this.clock = clock == null ? Instant::now : clock;
         this.draftTtl = draftTtl == null ? Duration.ofMinutes(15) : draftTtl;
         this.maxCorrections = Math.max(1, maxCorrections);
+        this.router = router;
+        this.corrector = corrector;
+        this.maxClarificationRounds = Math.max(1, maxClarificationRounds);
     }
 
     /** 只在 RUNNING 状态执行；PENDING 必须先由执行器 CAS 抢到。 */
@@ -130,10 +146,65 @@ public class AiExecutionKernel {
 
     private void runWork(AiRequestRecord record, AiRunContext context, AiExecutionState state) {
         AiV2Models.RouteIntent intent = RouteHints.decode(record.getRouteHintJson(), record);
+        String history = sink.history(record.getSessionId(), context.runtime());
+        int followUps = 0;
+
+        if (router != null) {
+            AiV2Models.ClarificationDraft pending = record.getDraftId() == null
+                    ? drafts.peek(record.getSessionId(), clock.get()).orElse(null) : null;
+            context.emit("route_started", Map.of(
+                    "question", record.getQuestion(),
+                    "hasPendingDraft", pending != null));
+            AiV2Models.RouteProposal proposal = router.route(record.getQuestion(), history,
+                    intent, pending, context, state);
+            if (context.cancelled()) {
+                finishCancelled(record, context, state, context.cancelReason());
+                return;
+            }
+            if (proposal != null) {
+                if (proposal.action() == AiV2Models.RouteProposal.Action.CANCEL) {
+                    drafts.discard(record.getSessionId());
+                    finishRouteMessage(record, context, state, "已取消本次待补充查询。", "ROUTE_CANCELLED");
+                    return;
+                }
+                if (proposal.action() == AiV2Models.RouteProposal.Action.SUPPLEMENT && pending != null) {
+                    AiV2Models.DraftClaim claim = drafts.claim(record.getSessionId(),
+                            pending.draftId(), pending.version(), clock.get());
+                    if (!claim.claimed()) {
+                        finishClarification(record, context, state, intent,
+                                AiV2Models.Rejection.clarification("DRAFT_RECONFIRM",
+                                        "上一轮待补充查询已过期或已更新，请重新确认查询范围",
+                                        pending.candidates()), 0);
+                        return;
+                    }
+                    followUps = claim.draft().followUps();
+                    intent = mergeProposalWithDraft(intent, claim.draft(), proposal);
+                } else {
+                    if (pending != null) {
+                        drafts.discard(record.getSessionId());
+                    }
+                    intent = mergeProposal(intent, proposal);
+                    if (proposal.action() == AiV2Models.RouteProposal.Action.AMBIGUOUS
+                            && proposal.clarificationQuestion() != null) {
+                        finishClarification(record, context, state, intent,
+                                AiV2Models.Rejection.clarification("ROUTE_AMBIGUOUS",
+                                        proposal.clarificationQuestion(), List.of()), followUps);
+                        return;
+                    }
+                }
+            }
+        }
+
         AiV2Models.RouteGateResult gate = routeGate.pin(intent, record.getRequestId());
         if (!gate.ok()) {
             if (gate.clarification()) {
-                finishClarification(record, context, state, intent, gate.rejection());
+                if (followUps >= maxClarificationRounds) {
+                    drafts.discard(record.getSessionId());
+                    finishFailed(record, context, state, "CLARIFICATION_LIMIT_EXCEEDED",
+                            "补参追问已达上限（" + maxClarificationRounds + " 次），请直接提供完整商品与日期范围后重试");
+                    return;
+                }
+                finishClarification(record, context, state, intent, gate.rejection(), followUps);
             } else {
                 finishFailed(record, context, state, gate.rejection().code(), gate.rejection().message());
             }
@@ -149,14 +220,12 @@ public class AiExecutionKernel {
             return;
         }
 
-        // 把 G2 冻结的窗口/平台一起交给引擎：旧引擎会自己再解析一次问句，
-        // 不把冻结值传下去，图表与证据就会落在另一个范围上（指标是 L6 的、图是别的窗口的）。
+        // 把 G2 冻结的 PinnedRoute 与窗口/平台一起交给引擎（阶段 III ReActAgent / G3 Tools 直连 L6）
         AiV2Models.EngineRequest request = new AiV2Models.EngineRequest(record.getRequestId(),
                 record.getOwnerHash(), record.getSessionId(), record.getQuestion(),
-                parseDate(record.getBusinessDate()), record.getContextJson(),
-                sink.history(record.getSessionId(), context.runtime()),
+                parseDate(record.getBusinessDate()), record.getContextJson(), history,
                 route.startDate(), route.endDate(),
-                route.intent() == null ? List.of() : route.intent().platforms());
+                route.intent() == null ? List.of() : route.intent().platforms(), route);
         AiV2Models.EngineAnswer answer = engine.answer(request, context, state);
 
         if (context.cancelled()) {
@@ -182,9 +251,25 @@ public class AiExecutionKernel {
         AiV2Models.GateReport report = answerGate.check(route, facts, answer.narrative());
         boolean corrected = false;
         for (int i = 0; i < maxCorrections && !report.passed(); i++) {
-            AiV2Models.NarrativeDraft fixed = answerGate.correct(facts, answer.narrative());
-            answer = answer.withNarrative(fixed);
-            report = answerGate.check(route, facts, fixed);
+            AiV2Models.NarrativeDraft fixed = null;
+            if (corrector != null) {
+                fixed = corrector.correct(route, facts, answer.narrative(), report, context, state)
+                        .orElse(null);
+            }
+            if (fixed != null) {
+                AiV2Models.GateReport modelReport = answerGate.check(route, facts, fixed);
+                if (modelReport.passed()) {
+                    answer = answer.withNarrative(fixed);
+                    report = modelReport;
+                    corrected = true;
+                    break;
+                }
+                answer = answer.withNarrative(fixed);
+                report = modelReport;
+            }
+            AiV2Models.NarrativeDraft deterministic = answerGate.correct(facts, answer.narrative());
+            answer = answer.withNarrative(deterministic);
+            report = answerGate.check(route, facts, deterministic);
             corrected = true;
         }
         boolean degraded = !report.passed();
@@ -214,11 +299,12 @@ public class AiExecutionKernel {
 
     /** 缺参/候选不唯一：本轮以「需要补充参数」结束，不消耗模型与工具预算。 */
     private void finishClarification(AiRequestRecord record, AiRunContext context, AiExecutionState state,
-                                     AiV2Models.RouteIntent intent, AiV2Models.Rejection rejection) {
+                                     AiV2Models.RouteIntent intent, AiV2Models.Rejection rejection,
+                                     int currentFollowUps) {
         Instant now = clock.get();
         AiV2Models.ClarificationDraft saved = drafts.save(new AiV2Models.ClarificationDraft(
                 UUID.randomUUID().toString(), record.getSessionId(), 1L, record.getQuestion(), intent,
-                List.of(rejection.code()), rejection.candidates(), 0, now, now.plus(draftTtl)));
+                List.of(rejection.code()), rejection.candidates(), currentFollowUps + 1, now, now.plus(draftTtl)));
 
         Map<String, Object> clarification = new LinkedHashMap<>();
         clarification.put("draftId", saved.draftId());
@@ -262,6 +348,92 @@ public class AiExecutionKernel {
         context.emit("clarification_required", clarification);
         journal.appendTerminal(record.getId(), record.getSessionId(), "completed",
                 completedPayload(payload, context, state));
+    }
+
+    private void finishRouteMessage(AiRequestRecord record, AiRunContext context, AiExecutionState state,
+                                    String messageText, String reasonCode) {
+        Map<String, Object> answer = new LinkedHashMap<>();
+        answer.put("status", "OK");
+        answer.put("answerText", messageText);
+        answer.put("conclusion", messageText);
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("requestId", record.getRequestId());
+        payload.put("sessionId", record.getSessionId());
+        payload.put("answer", answer);
+        payload.put("provider", "v2-router");
+        payload.put("status", "OK");
+        payload.put("modelCalls", context.modelCalls());
+        payload.put("toolCalls", context.toolCalls());
+        payload.put("configVersion", record.getSnapshotVersion());
+
+        boolean written = sink.complete(record, payload, messageText, extraOf(null, context, state));
+        if (!written) {
+            finishCancelled(record, context, state, "RUN_ALREADY_FINAL");
+            return;
+        }
+        boolean finished = store.finish(record.getId(), AiRequestStatus.SUCCEEDED.name(), null,
+                reasonCode, writeJson(payload), context.modelCalls(), context.toolCalls(), clock.get());
+        if (!finished) {
+            journal.appendTerminal(record.getId(), record.getSessionId(), "cancelled",
+                    cancelledPayload("RUN_ALREADY_FINAL", "请求已被取消"));
+            return;
+        }
+        journal.appendTerminal(record.getId(), record.getSessionId(), "completed",
+                completedPayload(payload, context, state));
+    }
+
+    private AiV2Models.RouteIntent mergeProposal(AiV2Models.RouteIntent base, AiV2Models.RouteProposal proposal) {
+        String task = (base.task() == null || "OVERVIEW".equalsIgnoreCase(base.task()))
+                && proposal.task() != null ? proposal.task() : base.task();
+        String sku = base.sku() != null ? base.sku() : proposal.candidateSku();
+        String category = base.category() != null ? base.category() : proposal.candidateCategory();
+        java.time.LocalDate start = base.startDate();
+        java.time.LocalDate end = base.endDate();
+        if (!base.rangeLocked() && start == null && end == null) {
+            if (proposal.startDate() != null && proposal.endDate() != null) {
+                start = proposal.startDate();
+                end = proposal.endDate();
+            } else if (proposal.days() != null && proposal.days() > 0) {
+                java.time.LocalDate today = java.time.LocalDate.now(com.xiaomi.eagle.query.QueryContext.ZONE);
+                end = today.minusDays(1);
+                start = end.minusDays(proposal.days() - 1L);
+            }
+        }
+        return new AiV2Models.RouteIntent(base.question(), task, sku, category, base.datasetKey(),
+                start, end, base.conditional() || proposal.conditional(), base.platforms(), base.rangeLocked());
+    }
+
+    private AiV2Models.RouteIntent mergeProposalWithDraft(AiV2Models.RouteIntent base,
+                                                          AiV2Models.ClarificationDraft draft,
+                                                          AiV2Models.RouteProposal proposal) {
+        AiV2Models.RouteIntent prev = draft.intent();
+        String sku = base.sku();
+        if (sku == null) {
+            sku = RouteScopeGate.candidateIn(base.question(), draft.candidates());
+        }
+        if (sku == null) {
+            sku = proposal.candidateSku();
+        }
+        if (sku == null && prev != null) {
+            sku = prev.sku();
+        }
+        String task = prev != null && prev.task() != null && !"OVERVIEW".equalsIgnoreCase(prev.task())
+                ? prev.task() : proposal.task();
+        String category = proposal.candidateCategory() != null
+                ? proposal.candidateCategory() : (prev == null ? base.category() : prev.category());
+        String datasetKey = base.datasetKey() != null
+                ? base.datasetKey() : (prev == null ? null : prev.datasetKey());
+        java.time.LocalDate start = base.startDate() != null ? base.startDate()
+                : (proposal.startDate() != null ? proposal.startDate() : (prev == null ? null : prev.startDate()));
+        java.time.LocalDate end = base.endDate() != null ? base.endDate()
+                : (proposal.endDate() != null ? proposal.endDate() : (prev == null ? null : prev.endDate()));
+        List<String> platforms = base.platforms() != null && !base.platforms().isEmpty()
+                ? base.platforms() : (prev == null ? List.of() : prev.platforms());
+        boolean conditional = base.conditional() || proposal.conditional() || (prev != null && prev.conditional());
+        boolean rangeLocked = base.rangeLocked() || (prev != null && prev.rangeLocked());
+        return new AiV2Models.RouteIntent(base.question(), task, sku, category, datasetKey,
+                start, end, conditional, platforms, rangeLocked);
     }
 
     private void finishFailed(AiRequestRecord record, AiRunContext context, AiExecutionState state,

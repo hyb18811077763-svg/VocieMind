@@ -45,6 +45,7 @@ public class AiRequestService {
     private final AiResultSink sink;
     private final AiActiveRunRegistry registry;
     private final Supplier<Instant> clock;
+    private final boolean deferNaturalDraftDiscard;
 
     /** 由装配层注入（executor::submit）；测试可注入同步/计数实现。 */
     private volatile Consumer<String> dispatcher = id -> {
@@ -53,12 +54,19 @@ public class AiRequestService {
     public AiRequestService(AiRequestStore store, AiEventJournal journal, AiSessionGate sessionGate,
                             RouteScopeGate routeGate, AiRouteDraftStore drafts, AiConfigPinner pinner,
                             AiResultSink sink, AiActiveRunRegistry registry) {
-        this(store, journal, sessionGate, routeGate, drafts, pinner, sink, registry, Instant::now);
+        this(store, journal, sessionGate, routeGate, drafts, pinner, sink, registry, Instant::now, false);
     }
 
     public AiRequestService(AiRequestStore store, AiEventJournal journal, AiSessionGate sessionGate,
                             RouteScopeGate routeGate, AiRouteDraftStore drafts, AiConfigPinner pinner,
                             AiResultSink sink, AiActiveRunRegistry registry, Supplier<Instant> clock) {
+        this(store, journal, sessionGate, routeGate, drafts, pinner, sink, registry, clock, false);
+    }
+
+    public AiRequestService(AiRequestStore store, AiEventJournal journal, AiSessionGate sessionGate,
+                            RouteScopeGate routeGate, AiRouteDraftStore drafts, AiConfigPinner pinner,
+                            AiResultSink sink, AiActiveRunRegistry registry, Supplier<Instant> clock,
+                            boolean deferNaturalDraftDiscard) {
         this.store = store;
         this.journal = journal;
         this.sessionGate = sessionGate;
@@ -68,6 +76,7 @@ public class AiRequestService {
         this.sink = sink;
         this.registry = registry;
         this.clock = clock == null ? Instant::now : clock;
+        this.deferNaturalDraftDiscard = deferNaturalDraftDiscard;
     }
 
     public void setDispatcher(Consumer<String> dispatcher) {
@@ -231,7 +240,7 @@ public class AiRequestService {
         return new AiV2Models.Submission(record, false);
     }
 
-    /** 补参草案：显式带 draftId 才领取；否则视为新问题并清掉旧草案。 */
+    /** 补参草案：显式带 draftId 才立刻领取；自然语言延续草案时可延迟到路由 Agent 判别后再领取或作废。 */
     private AiV2Models.ClarificationDraft claimDraft(AiV2Models.SubmitCommand command) {
         if (command.draftId() != null || command.draftVersion() != null) {
             AiV2Models.DraftClaim claim = drafts.claim(command.sessionId(), command.draftId(),
@@ -250,7 +259,9 @@ public class AiRequestService {
                 default -> throw AiV2Exception.conflict("DRAFT_NOT_FOUND", "补参草案不存在或已被使用");
             }
         }
-        drafts.discard(command.sessionId());
+        if (!deferNaturalDraftDiscard) {
+            drafts.discard(command.sessionId());
+        }
         return null;
     }
 

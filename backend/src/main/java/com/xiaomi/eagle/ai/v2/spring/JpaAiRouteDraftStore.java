@@ -47,6 +47,21 @@ public class JpaAiRouteDraftStore implements AiRouteDraftStore {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public Optional<AiV2Models.ClarificationDraft> peek(String sessionId, Instant now) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return Optional.empty();
+        }
+        Optional<AiRouteDraftEntity> existing = repository.findBySessionId(sessionId);
+        if (existing.isEmpty()) {
+            return Optional.empty();
+        }
+        AiV2Models.ClarificationDraft draft = toModel(existing.get());
+        Instant at = now == null ? Instant.now() : now;
+        return draft.expired(at) ? Optional.empty() : Optional.of(draft);
+    }
+
+    @Override
     @Transactional
     public AiV2Models.DraftClaim claim(String sessionId, String draftId, Long expectedVersion, Instant now) {
         Optional<AiRouteDraftEntity> locked = repository.lockBySessionId(sessionId);

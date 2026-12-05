@@ -207,25 +207,59 @@ public final class AiV2Models {
     }
 
     /**
+     * 路由 Agent（LLM / 规则 / 结构化直通）产出的不可信候选，必须交由 G2（ProductService）审批冻结。
+     */
+    public record RouteProposal(Action action, String task, boolean conditional,
+                                String candidateSku, String candidateCategory, String candidateKeyword,
+                                LocalDate startDate, LocalDate endDate, Integer days,
+                                List<String> missingFields, String clarificationQuestion, String source) {
+
+        public enum Action {
+            NEW_QUESTION, SUPPLEMENT, CANCEL, AMBIGUOUS
+        }
+
+        public RouteProposal {
+            action = action == null ? Action.NEW_QUESTION : action;
+            task = task == null || task.isBlank() ? "OVERVIEW" : task.trim();
+            candidateSku = candidateSku == null || candidateSku.isBlank() ? null : candidateSku.trim();
+            candidateCategory = candidateCategory == null || candidateCategory.isBlank()
+                    ? null : candidateCategory.trim();
+            candidateKeyword = candidateKeyword == null || candidateKeyword.isBlank()
+                    ? null : candidateKeyword.trim();
+            missingFields = missingFields == null ? List.of() : List.copyOf(missingFields);
+            clarificationQuestion = clarificationQuestion == null || clarificationQuestion.isBlank()
+                    ? null : clarificationQuestion.trim();
+            source = source == null || source.isBlank() ? "RULE" : source.trim();
+        }
+    }
+
+    /**
      * 既有问答引擎的入参：历史只作为摘要，工具数据必须本轮重新取。
      *
-     * <p>{@code pinnedFrom/pinnedTo/pinnedPlatforms} 是 G2 冻结的范围。为什么必须传下去：
-     * 旧引擎会用 {@code AiIntentResolver} 按问题自己再解析一次窗口，两个实现各算一套，
-     * 同一个问题就会出现「可信指标按 8 条、图表按另一个窗口」的混用。
+     * <p>{@code pinnedFrom/pinnedTo/pinnedPlatforms} 与 {@code pinnedRoute} 是 G2 冻结的范围。
      */
     public record EngineRequest(String requestId, String ownerHash, String sessionId, String question,
                                 LocalDate businessDate, String contextJson, String history,
-                                LocalDate pinnedFrom, LocalDate pinnedTo, List<String> pinnedPlatforms) {
+                                LocalDate pinnedFrom, LocalDate pinnedTo, List<String> pinnedPlatforms,
+                                PinnedRoute pinnedRoute) {
 
         public EngineRequest {
             pinnedPlatforms = pinnedPlatforms == null ? List.of() : List.copyOf(pinnedPlatforms);
+        }
+
+        /** 兼容 10 参构造：未显式传入 PinnedRoute。 */
+        public EngineRequest(String requestId, String ownerHash, String sessionId, String question,
+                             LocalDate businessDate, String contextJson, String history,
+                             LocalDate pinnedFrom, LocalDate pinnedTo, List<String> pinnedPlatforms) {
+            this(requestId, ownerHash, sessionId, question, businessDate, contextJson, history,
+                    pinnedFrom, pinnedTo, pinnedPlatforms, null);
         }
 
         /** 兼容旧构造：没有冻结范围（旧链路/测试）。 */
         public EngineRequest(String requestId, String ownerHash, String sessionId, String question,
                              LocalDate businessDate, String contextJson, String history) {
             this(requestId, ownerHash, sessionId, question, businessDate, contextJson, history,
-                    null, null, List.of());
+                    null, null, List.of(), null);
         }
 
         public boolean pinned() {
