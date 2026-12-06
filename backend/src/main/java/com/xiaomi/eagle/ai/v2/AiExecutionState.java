@@ -196,13 +196,15 @@ public final class AiExecutionState {
 
     public void putTrustedMetrics(Map<String, Object> metrics) {
         if (metrics != null && !metrics.isEmpty()) {
-            trustedMetrics.putAll(metrics);
+            synchronized (trustedMetrics) {
+                trustedMetrics.putAll(metrics);
+            }
         }
     }
 
     public Map<String, Object> trustedMetrics() {
         synchronized (trustedMetrics) {
-            return Map.copyOf(trustedMetrics);
+            return Collections.unmodifiableMap(new LinkedHashMap<>(trustedMetrics));
         }
     }
 

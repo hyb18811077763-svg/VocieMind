@@ -197,4 +197,25 @@ class AiV2RouterBeforeG2Test {
         assertEquals("CLARIFICATION_LIMIT_EXCEEDED", second.getErrorCode());
         assertFalse(base.drafts.peek("s-cap").isPresent());
     }
+
+    @Test
+    void llmRouteProposalWithNullDaysDoesNotAutoUnboxNpe() throws Exception {
+        MigratedChatAgent mockAgent = Mockito.mock(MigratedChatAgent.class);
+        Mockito.when(mockAgent.ready()).thenReturn(true);
+        com.fasterxml.jackson.databind.JsonNode json = new com.fasterxml.jackson.databind.ObjectMapper().readTree("""
+                {"action":"NEW_QUESTION","task":"OVERVIEW","conditional":false,"candidateSku":"SKU-1","days":null}
+                """);
+        Mockito.when(mockAgent.callJson(anyString(), anyString(), anyString(), any(), anyLong())).thenReturn(json);
+
+        V2RouterAgent router = new V2RouterAgent(mockAgent, 4000L);
+        AiRunContext ctx = new AiRunContext("req-null-days", "owner", "s-null-days",
+                System.currentTimeMillis(), 20_000L, 25_000L, 3, 4, null);
+        AiExecutionState state = new AiExecutionState(ctx);
+
+        AiV2Models.RouteProposal proposal = router.route("帮我看下精华A的整体表现", "", null, null, ctx, state);
+
+        assertEquals("LLM", proposal.source());
+        assertEquals("SKU-1", proposal.candidateSku());
+        assertEquals(null, proposal.days());
+    }
 }

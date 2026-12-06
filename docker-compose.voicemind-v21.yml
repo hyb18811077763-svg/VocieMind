@@ -1,0 +1,89 @@
+services:
+  voicemind-redis:
+    image: redis:7-alpine
+    container_name: voicemind-redis
+    command: ["redis-server", "/usr/local/etc/redis/redis.conf"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - ./infra/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+      - ./infra/redis/users.acl:/usr/local/etc/redis/users.acl:ro
+      - voicemind_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "voicemind_redis_pass", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  voicemind-rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: voicemind-rabbitmq
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - voicemind_rmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  voicemind-rmq-1:
+    image: rabbitmq:3.13-management-alpine
+    container_name: voicemind-rmq-1
+    hostname: voicemind-rmq-1
+    profiles: ["quorum-cluster"]
+    environment:
+      RABBITMQ_ERLANG_COOKIE: "voicemind_quorum_cookie_20261206"
+      RABBITMQ_NODENAME: "rabbit@voicemind-rmq-1"
+    ports:
+      - "127.0.0.1:5673:5672"
+      - "127.0.0.1:15673:15672"
+    volumes:
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+    networks:
+      - rmq_cluster
+
+  voicemind-rmq-2:
+    image: rabbitmq:3.13-management-alpine
+    container_name: voicemind-rmq-2
+    hostname: voicemind-rmq-2
+    profiles: ["quorum-cluster"]
+    environment:
+      RABBITMQ_ERLANG_COOKIE: "voicemind_quorum_cookie_20261206"
+      RABBITMQ_NODENAME: "rabbit@voicemind-rmq-2"
+    ports:
+      - "127.0.0.1:5674:5672"
+    volumes:
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+    networks:
+      - rmq_cluster
+    depends_on:
+      - voicemind-rmq-1
+
+  voicemind-rmq-3:
+    image: rabbitmq:3.13-management-alpine
+    container_name: voicemind-rmq-3
+    hostname: voicemind-rmq-3
+    profiles: ["quorum-cluster"]
+    environment:
+      RABBITMQ_ERLANG_COOKIE: "voicemind_quorum_cookie_20261206"
+      RABBITMQ_NODENAME: "rabbit@voicemind-rmq-3"
+    ports:
+      - "127.0.0.1:5675:5672"
+    volumes:
+      - ./infra/rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+    networks:
+      - rmq_cluster
+    depends_on:
+      - voicemind-rmq-1
+
+volumes:
+  voicemind_redis_data:
+  voicemind_rmq_data:
+
+networks:
+  rmq_cluster:
+    driver: bridge

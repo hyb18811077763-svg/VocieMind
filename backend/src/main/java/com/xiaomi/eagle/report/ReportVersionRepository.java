@@ -20,6 +20,8 @@ public interface ReportVersionRepository extends JpaRepository<ReportVersion, Lo
 
     Optional<ReportVersion> findByRunId(String runId);
 
+    Optional<ReportVersion> findFirstByRunIdOrderByVersionNoDesc(String runId);
+
     /** 断点恢复：同一执行是否还有未提交的暂存版本。 */
     Optional<ReportVersion> findFirstByRunIdAndStatusOrderByVersionNoDesc(String runId, String status);
 

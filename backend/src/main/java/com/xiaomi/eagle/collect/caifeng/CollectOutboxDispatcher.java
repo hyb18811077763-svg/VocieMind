@@ -5,6 +5,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -29,6 +31,12 @@ public class CollectOutboxDispatcher {
     private final CollectTerminalService terminal;
     private final CollectAuditService audit;
     private final CollectV3Properties properties;
+
+    @Autowired(required = false)
+    private CollectRabbitGateway rabbitGateway;
+
+    @Value("${eagle.mq.collect.transport:rocketmq}")
+    private String transportMode = "rocketmq";
 
     @Scheduled(fixedDelayString = "${eagle.collect.v3.outbox.dispatch-interval-ms:3000}",
             initialDelayString = "${eagle.collect.v3.outbox.dispatch-interval-ms:3000}")
@@ -56,7 +64,7 @@ public class CollectOutboxDispatcher {
                 continue;
             }
             try {
-                gateway.send(row.getTopic(), row.getEventId(), row.getMessage());
+                dispatchMessage(row.getTopic(), row.getEventId(), row.getMessage());
                 outbox.markSent(row.getId(), LocalDateTime.now());
                 sent++;
             } catch (Exception e) {
@@ -64,6 +72,25 @@ public class CollectOutboxDispatcher {
             }
         }
         return sent;
+    }
+
+    private void dispatchMessage(String topic, String key, String message) throws Exception {
+        if ("rabbitmq".equalsIgnoreCase(transportMode) && rabbitGateway != null) {
+            rabbitGateway.send(topic, key, message);
+            return;
+        }
+        if ("shadow".equalsIgnoreCase(transportMode)) {
+            gateway.send(topic, key, message);
+            if (rabbitGateway != null && rabbitGateway.available()) {
+                try {
+                    rabbitGateway.send(topic, key, message);
+                } catch (Exception shadowErr) {
+                    log.warn("collect task shadow RabbitMQ warning key={}: {}", key, shadowErr.getMessage());
+                }
+            }
+            return;
+        }
+        gateway.send(topic, key, message);
     }
 
     private void handleFailure(CollectOutbox row, Exception e) {

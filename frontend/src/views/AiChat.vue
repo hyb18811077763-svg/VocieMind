@@ -204,6 +204,7 @@
             />
             <div class="chat-input__btns">
               <el-button type="primary" :loading="isSubmitting" :disabled="isRunning" @click="submit()">发送</el-button>
+              <el-button v-if="messages.length && !isRunning" plain :disabled="isSubmitting" @click="generateOnDemandReport">生成日报</el-button>
               <el-button v-if="isRunning" type="danger" plain @click="stop">停止</el-button>
             </div>
           </div>
@@ -438,6 +439,10 @@ async function submit(preset) {
     datasetKey: dataset?.value?.datasetKey || store.scope.datasetKey
   })
   scrollToBottom()
+}
+
+function generateOnDemandReport() {
+  submit('基于刚才的分析生成今日日报')
 }
 
 /** 失败重试：同一问题、同一范围，换新 requestId 重发，不重放旧事件 */

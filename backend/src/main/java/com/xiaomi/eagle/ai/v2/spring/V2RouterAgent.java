@@ -158,7 +158,7 @@ public class V2RouterAgent implements AiV2Router {
         String candidateKeyword = textOrNull(node, "candidateKeyword");
         LocalDate startDate = parseDate(textOrNull(node, "startDate"));
         LocalDate endDate = parseDate(textOrNull(node, "endDate"));
-        Integer days = node.path("days").isInt() ? node.path("days").asInt() : parseDays(question);
+        Integer days = node.path("days").isInt() ? Integer.valueOf(node.path("days").asInt()) : parseDays(question);
         List<String> missing = new ArrayList<>();
         JsonNode missingNode = node.path("missingFields");
         if (missingNode.isArray()) {

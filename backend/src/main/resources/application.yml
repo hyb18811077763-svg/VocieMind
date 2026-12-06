@@ -46,6 +46,18 @@ spring:
     type: caffeine
     caffeine:
       spec: maximumSize=1000,expireAfterWrite=60s
+  rabbitmq:
+    host: ${VOICEMIND_RABBITMQ_HOST:127.0.0.1}
+    port: ${VOICEMIND_RABBITMQ_PORT:5672}
+    virtual-host: ${VOICEMIND_RABBITMQ_VHOST:/voicemind}
+    username: ${VOICEMIND_RABBITMQ_USER:voicemind}
+    password: ${VOICEMIND_RABBITMQ_PASSWORD:voicemind123}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    listener:
+      simple:
+        acknowledge-mode: manual
+        default-requeue-rejected: false
 
 eagle:
   frontend:

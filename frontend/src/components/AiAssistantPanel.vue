@@ -143,6 +143,12 @@ function onGuide(q) {
   onSend()
 }
 
+function onGenerateDaily() {
+  if (sending.value) return
+  draft.value = '基于刚才的分析生成今日日报'
+  onSend()
+}
+
 /** 缺参候选：与 /chat 同一个 store 动作（补 sku，原范围 + draftId 原样带回） */
 async function onCandidate(candidate) {
   if (sending.value || supplementing.value) return
@@ -170,6 +176,7 @@ async function onCandidate(candidate) {
               <el-tag v-else-if="status === 'FAILED'" size="small" effect="plain" type="danger">本轮失败</el-tag>
             </div>
             <div class="ai-main__actions">
+              <button v-if="hasMessages && !sending" class="btn-text" type="button" @click="onGenerateDaily">生成日报</button>
               <button class="btn-text" type="button" @click="onExpand">展开完整页</button>
               <button class="btn-text" type="button" @click="setPanel(false)">收起</button>
             </div>

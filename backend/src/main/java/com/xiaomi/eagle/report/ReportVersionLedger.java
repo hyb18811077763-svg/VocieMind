@@ -40,6 +40,8 @@ public class ReportVersionLedger {
     private final ReportJobRepository jobRepository;
     private final ReportPdfFileService fileService;
     private final ObjectMapper objectMapper;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ReportOutboxService outboxService;
 
     /**
      * 事务 A：建立（或复用）PREPARING 版本。
@@ -175,6 +177,22 @@ public class ReportVersionLedger {
 
         // 与 PUBLISHED 同事务种下 PDF 任务：发布成功就一定有文件任务（或明确未配置）
         fileService.enqueue(version.getId());
+
+        // 与 PUBLISHED 同事务写 Outbox（供 RabbitMQ 可靠投递站内信）
+        if (outboxService != null) {
+            String headline = null;
+            try {
+                Map<?, ?> bodyMap = readJson(version.getPayload());
+                Object h = bodyMap.get("headline");
+                if (h == null && bodyMap.get("report") instanceof Map<?, ?> rm) {
+                    h = rm.get("headline");
+                }
+                headline = h == null ? null : String.valueOf(h);
+            } catch (Exception ignored) {
+                headline = null;
+            }
+            outboxService.enqueuePublished(record, version, headline, run == null ? null : run.getRunId());
+        }
 
         log.info("report published v2 job={} version={} no={} mode={} record={}", job.getId(),
                 version.getId(), version.getVersionNo(), version.getMode(), record.getId());

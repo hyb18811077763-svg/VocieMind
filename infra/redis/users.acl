@@ -1,0 +1,3 @@
+user default on >voicemind_redis_pass ~* &* +@all
+user scope_writer on >scope_write_pass ~vm:scope:* ~vm:authver:* +@read +@write +@keyspace +ping
+user scope_reader on >scope_read_pass ~vm:scope:* ~vm:authver:* +get +mget +exists +ttl +ping

@@ -5,10 +5,10 @@
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
-        <groupId>org.springframework.boot</groupId>
-        <artifactId>spring-boot-starter-parent</artifactId>
-        <version>3.5.16</version>
-        <relativePath/>
+        <groupId>com.xiaomi.eagle</groupId>
+        <artifactId>voicemind-parent</artifactId>
+        <version>2.1.0</version>
+        <relativePath>../pom.xml</relativePath>
     </parent>
 
     <groupId>com.xiaomi.eagle</groupId>
@@ -23,6 +23,14 @@
     </properties>
 
     <dependencies>
+        <dependency>
+            <groupId>com.xiaomi.eagle</groupId>
+            <artifactId>voicemind-contract</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-amqp</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>

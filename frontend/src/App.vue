@@ -53,6 +53,13 @@
             <el-option v-for="opt in scopeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
           </el-select>
           <el-tag v-if="datasetRange" type="info" effect="plain" size="small">{{ datasetRange }}</el-tag>
+          <el-tooltip content="站内消息" placement="bottom">
+            <el-badge :value="unreadCount" :hidden="unreadCount <= 0" :max="99">
+              <el-button circle size="small" aria-label="站内消息" @click="openInbox">
+                <el-icon><Bell /></el-icon>
+              </el-button>
+            </el-badge>
+          </el-tooltip>
           <el-tooltip content="接口文档" placement="bottom">
             <el-button circle size="small" @click="openSwagger">
               <el-icon><Document /></el-icon>
@@ -79,21 +86,99 @@
 
     <!-- 全站 AI 分析师（追问入口）：固定右下角 -->
     <AiAssistantPanel />
+
+    <el-drawer v-model="inboxOpen" title="站内消息" size="400px">
+      <div class="inbox-toolbar">
+        <span class="inbox-toolbar__count">未读 {{ unreadCount }} 条</span>
+        <el-button link type="primary" size="small" :disabled="unreadCount <= 0" @click="markAllInboxRead">全部已读</el-button>
+      </div>
+      <div v-if="inboxLoading" class="inbox-empty">加载中…</div>
+      <div v-else-if="!inboxMessages.length" class="inbox-empty">暂无报告发布通知</div>
+      <div v-else class="inbox-list">
+        <button
+          v-for="msg in inboxMessages"
+          :key="msg.id"
+          type="button"
+          class="inbox-item"
+          :class="{ 'is-unread': !msg.read }"
+          @click="openInboxItem(msg)"
+        >
+          <div class="inbox-item__top">
+            <span class="inbox-item__title">{{ msg.title }}</span>
+            <el-tag size="small" :type="msg.read ? 'info' : 'primary'" effect="plain">{{ msg.read ? '已读' : '未读' }}</el-tag>
+          </div>
+          <div v-if="msg.summary" class="inbox-item__summary">{{ msg.summary }}</div>
+          <div class="inbox-item__meta">{{ msg.reportScopeRef }} · 版本 #{{ msg.reportVersionId }}</div>
+        </button>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, provide, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import { ArrowDown, Document } from '@element-plus/icons-vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ArrowDown, Bell, Document } from '@element-plus/icons-vue'
 import brandMark from '@/assets/brand/voicemind-mark-dark.svg'
 import { demoApi } from '@/api'
+import { notificationApi } from '@/api/notificationApi'
 import { datasetScopeOptions, resolveDatasetScope } from '@/utils/datasetScope.mjs'
 import AiAssistantPanel from '@/components/AiAssistantPanel.vue'
 import { useAskStore } from '@/composables/useAskStore'
 
 const route = useRoute()
+const router = useRouter()
 const dataset = ref(null)
+const inboxOpen = ref(false)
+const inboxLoading = ref(false)
+const inboxMessages = ref([])
+const unreadCount = ref(0)
+
+async function refreshUnreadCount() {
+  try {
+    const res = await notificationApi.unreadCount()
+    const payload = res?.data?.data ?? res?.data
+    unreadCount.value = Number(payload?.unreadCount ?? payload ?? 0)
+  } catch (_) {
+    // 未鉴权或后端未开启时保持静默
+  }
+}
+
+async function openInbox() {
+  inboxOpen.value = true
+  inboxLoading.value = true
+  try {
+    const res = await notificationApi.list(20)
+    const list = res?.data?.data ?? res?.data
+    inboxMessages.value = Array.isArray(list) ? list : []
+    await refreshUnreadCount()
+  } catch (_) {
+    inboxMessages.value = []
+  } finally {
+    inboxLoading.value = false
+  }
+}
+
+async function openInboxItem(msg) {
+  if (!msg) return
+  if (!msg.read && msg.id) {
+    try {
+      await notificationApi.markRead(msg.id)
+      msg.read = true
+      unreadCount.value = Math.max(0, unreadCount.value - 1)
+    } catch (_) { /* ignore */ }
+  }
+  inboxOpen.value = false
+  router.push({ path: '/reports', query: { versionId: String(msg.reportVersionId) } })
+}
+
+async function markAllInboxRead() {
+  try {
+    await notificationApi.markAllRead()
+    inboxMessages.value = inboxMessages.value.map((m) => ({ ...m, read: true }))
+    unreadCount.value = 0
+  } catch (_) { /* ignore */ }
+}
 // 浮窗停靠在右侧时，主内容区让出同宽：否则面板会压住首屏的 PSI 卡片和筛选条
 const askStore = useAskStore()
 const askDocked = computed(() => !!askStore.panelOpen.value && route.path !== '/chat')
@@ -201,6 +286,7 @@ watch(() => route.query.datasetKey, (key) => {
 })
 
 onMounted(async () => {
+  refreshUnreadCount()
   try {
     dataset.value = await demoApi.dataset()
     // ② 迁移旧行业缓存，确保页头选择与业务请求的数据集范围一致。
@@ -240,5 +326,58 @@ onMounted(async () => {
 @media (max-width: 1100px) {
   /* 窄一些就把副标题收起来：优先让标题和右侧数据集/日期保持一行 */
   .eagle-header__title small { display: none; }
+}
+.inbox-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  font-size: 13px;
+  color: #6b7280;
+}
+.inbox-empty {
+  padding: 28px 0;
+  text-align: center;
+  color: #9ca3af;
+  font-size: 13px;
+}
+.inbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.inbox-item {
+  width: 100%;
+  text-align: left;
+  background: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+.inbox-item.is-unread {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+.inbox-item__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.inbox-item__title {
+  font-weight: 600;
+  font-size: 13px;
+  color: #111827;
+}
+.inbox-item__summary {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #4b5563;
+}
+.inbox-item__meta {
+  margin-top: 6px;
+  font-size: 11px;
+  color: #9ca3af;
 }
 </style>

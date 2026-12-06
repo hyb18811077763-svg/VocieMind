@@ -9,6 +9,7 @@ import org.apache.rocketmq.client.consumer.listener.ConsumeConcurrentlyStatus;
 import org.apache.rocketmq.client.consumer.listener.MessageListenerConcurrently;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -34,11 +35,18 @@ public class OfficialProjectionConsumer implements SmartLifecycle {
     private final OfficialProjectionProperties properties;
     private final OfficialProjectionMessageHandler handler;
 
+    @Value("${eagle.mq.official.transport:rocketmq}")
+    private String transportMode = "rocketmq";
+
     private DefaultMQPushConsumer consumer;
     private volatile boolean running;
 
     @Override
     public void start() {
+        if ("rabbitmq".equalsIgnoreCase(transportMode)) {
+            log.info("official 投影消费者已切换至 RabbitMQ，跳过 RocketMQ 拉取");
+            return;
+        }
         if (!properties.isConsumersEnabled()) {
             log.info("official 投影消费者未启用（eagle.nlp.official.projection.consumers-enabled=false）");
             return;

@@ -135,10 +135,15 @@ public class AiV2Configuration {
     @Bean
     @org.springframework.context.annotation.Primary
     public com.xiaomi.eagle.ai.v2.AiAnswerEngine aiV2AnswerEngine(
+            com.xiaomi.eagle.ai.v2.harness.HarnessAnswerEngine harnessEngine,
             V2ReActAnswerEngine v2Engine,
             LegacyAiAnswerEngine legacyEngine,
-            @Value("${eagle.ai.v2.native-engine:true}") boolean nativeEngine) {
-        return nativeEngine ? v2Engine : legacyEngine;
+            @Value("${eagle.ai.v2.native-engine:true}") boolean nativeEngine,
+            @Value("${eagle.ai.v2.harness-enabled:true}") boolean harnessEnabled) {
+        if (!nativeEngine) {
+            return legacyEngine;
+        }
+        return harnessEnabled ? harnessEngine : v2Engine;
     }
 
     @Bean

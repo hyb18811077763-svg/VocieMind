@@ -33,6 +33,13 @@ public interface ReportJobRepository extends JpaRepository<ReportJob, Long> {
     int claim(@Param("id") Long id, @Param("owner") String owner,
               @Param("until") LocalDateTime until, @Param("now") LocalDateTime now);
 
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update ReportJob j set j.leaseUntil = :until, j.updatedAt = :now "
+            + "where j.id = :id and j.leaseOwner = :owner and j.status = 'RUNNING'")
+    @Transactional
+    int renewLease(@Param("id") Long id, @Param("owner") String owner,
+                   @Param("until") LocalDateTime until, @Param("now") LocalDateTime now);
+
     /**
      * 终态写入带栅栏：只有当前租约持有者能改状态。
      * 旧执行者迟到返回时 {@code leaseOwner} 已经变了，更新 0 行，不会覆盖新执行者的结果。

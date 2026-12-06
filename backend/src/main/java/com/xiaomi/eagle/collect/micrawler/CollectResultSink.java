@@ -1,7 +1,10 @@
 package com.xiaomi.eagle.collect.micrawler;
 
 import com.xiaomi.eagle.collect.caifeng.CollectAuditService;
+import com.xiaomi.eagle.collect.caifeng.CollectRabbitGateway;
 import com.xiaomi.eagle.collect.caifeng.CollectRocketGateway;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import com.xiaomi.eagle.collect.config.CollectV3Properties;
 import com.xiaomi.eagle.collect.contract.CollectContracts;
 import com.xiaomi.eagle.collect.contract.CollectMessageCodec;
@@ -43,6 +46,12 @@ public class CollectResultSink {
     private final CollectV3Properties properties;
     private final PlatformTransactionManager transactionManager;
     private final CollectAuditService audit;
+
+    @Autowired(required = false)
+    private CollectRabbitGateway rabbitGateway;
+
+    @Value("${eagle.mq.collect.transport:rocketmq}")
+    private String transportMode = "rocketmq";
 
     /**
      * 提交结果：执行权落终态 + 结果落库，一个事务。
@@ -107,7 +116,7 @@ public class CollectResultSink {
             return false;
         }
         try {
-            gateway.send(row.getTopic(), row.getEventId(), row.getMessage());
+            dispatchResult(row.getTopic(), row.getEventId(), row.getMessage());
             outbox.markSent(row.getId(), LocalDateTime.now());
             return true;
         } catch (Exception e) {
@@ -129,6 +138,25 @@ public class CollectResultSink {
             }
             return false;
         }
+    }
+
+    private void dispatchResult(String topic, String key, String message) throws Exception {
+        if ("rabbitmq".equalsIgnoreCase(transportMode) && rabbitGateway != null) {
+            rabbitGateway.send(topic, key, message);
+            return;
+        }
+        if ("shadow".equalsIgnoreCase(transportMode)) {
+            gateway.send(topic, key, message);
+            if (rabbitGateway != null && rabbitGateway.available()) {
+                try {
+                    rabbitGateway.send(topic, key, message);
+                } catch (Exception shadowErr) {
+                    log.warn("collect result shadow RabbitMQ warning key={}: {}", key, shadowErr.getMessage());
+                }
+            }
+            return;
+        }
+        gateway.send(topic, key, message);
     }
 
     /** 运维重放一条失败结果：状态放回待发送，补发器下一轮重试（正文与分类都保留）。 */

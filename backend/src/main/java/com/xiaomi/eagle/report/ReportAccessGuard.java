@@ -128,6 +128,9 @@ public class ReportAccessGuard {
     @Value("${eagle.demo.admin-token:}")
     private String configuredAdminToken = "";
 
+    @Value("${eagle.security.gateway-secret:}")
+    private String gatewaySecret = "";
+
     private volatile String grantsParsedFrom;
     private volatile Map<String, List<Grant>> grantsCache = Map.of();
 
@@ -221,6 +224,15 @@ public class ReportAccessGuard {
         if (trustGatewayHeader) {
             // 只认网关头：客户端自带的 X-User 一律忽略（视为网关已剥离）
             identity = gatewayUser;
+            String gwSig = header(headers, com.xiaomi.eagle.contract.auth.ServiceAuthHeaders.HEADER_GATEWAY_VERIFIED);
+            String traceId = header(headers, com.xiaomi.eagle.contract.auth.ServiceAuthHeaders.HEADER_TRACE_ID);
+            if (!identity.isBlank() && gatewaySecret != null && !gatewaySecret.isBlank()) {
+                if (!com.xiaomi.eagle.contract.auth.HmacServiceSigner.verifyGatewayUser(
+                        gatewaySecret, identity, gwSig, traceId, System.currentTimeMillis())) {
+                    log.warn("report access denied invalid gateway HMAC signature user={} action={}", identity, action);
+                    throw new BusinessException(403, "网关签名校验失败，拒绝" + action);
+                }
+            }
             gatewayTrusted = !identity.isBlank();
         } else {
             identity = !gatewayUser.isBlank() ? gatewayUser : selfUser;
@@ -344,17 +356,22 @@ public class ReportAccessGuard {
         }
     }
 
-    /**
-     * 列表过滤用：调用者能不能读这个 scopeKey 下的报告。
-     *
-     * <p>判定顺序（先 grant，后旧配置）：
-     * <ol>
-     *   <li>管理员 / 开放态 → 放行；</li>
-     *   <li>该用户在 {@code grants} 里有条目 → <b>以 grant 为权威</b>：数据集 + SKU 都要命中，
-     *       不命中直接拒（不再回退，否则「同一数据集换个 SKU」就能绕过）；</li>
-     *   <li>没有 grant 条目 → 回退到 {@code allowed-scope-keys}（只比数据集维度）。</li>
-     * </ol>
-     */
+    /** 配置白名单与 grants 中的全部候选用户（用于站内信接收人解析）。 */
+    public List<String> configuredCandidateUsers() {
+        Set<String> users = new LinkedHashSet<>(allowlist(allowedUsers));
+        users.addAll(parsedGrants().keySet());
+        return List.copyOf(users);
+    }
+
+    /** 判定某个普通用户是否有权阅读指定 scopeKey 的报告（用于站内信接收范围过滤）。 */
+    public boolean canUserReadScope(String user, String scopeKey) {
+        if (user == null || user.isBlank()) {
+            return false;
+        }
+        return canReadScope(new Caller(user, false, false, false), scopeKey);
+    }
+
+    /** 列表过滤用：调用者能不能读这个 scopeKey 下的报告。 */
     public boolean canReadScope(Caller caller, String scopeKey) {
         if (caller == null) {
             return false;

@@ -63,6 +63,12 @@ public class ReportJobService {
     private final com.xiaomi.eagle.repository.CommentRepository commentRepository;
 
     private final String instanceId = UUID.randomUUID().toString().substring(0, 8);
+    private final java.util.concurrent.ScheduledExecutorService leaseHeartbeats =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "report-lease-heartbeat");
+                t.setDaemon(true);
+                return t;
+            });
 
     // ---------------------------------------------------------------- 提交
 
@@ -452,8 +458,25 @@ public class ReportJobService {
         ReportJob job = jobRepository.findById(jobId)
                 .orElseThrow(() -> new IllegalStateException("领取后任务消失：" + jobId));
         ReportRun run = startRun(job, owner);
+        java.util.concurrent.atomic.AtomicBoolean leaseLost = new java.util.concurrent.atomic.AtomicBoolean(false);
+        long renewSeconds = Math.max(5L, properties.getLeaseSeconds() / 3L);
+        java.util.concurrent.ScheduledFuture<?> hb = leaseHeartbeats.scheduleAtFixedRate(() -> {
+            try {
+                LocalDateTime t = LocalDateTime.now();
+                int updated = jobRepository.renewLease(jobId, owner,
+                        t.plusSeconds(properties.getLeaseSeconds()), t);
+                if (updated == 0) {
+                    leaseLost.set(true);
+                }
+            } catch (RuntimeException ex) {
+                log.warn("report lease heartbeat failed job={}: {}", jobId, ex.getMessage());
+            }
+        }, renewSeconds, renewSeconds, java.util.concurrent.TimeUnit.SECONDS);
         try {
             pipeline(job, run, owner);
+            if (leaseLost.get()) {
+                log.warn("report job {} lease lost during execution", jobId);
+            }
         } catch (ReportPublicationService.StaleExecutionException e) {
             log.warn("report job {} stale execution dropped: {}", jobId, e.getMessage());
             run.setStatus("CANCELLED");
@@ -464,6 +487,8 @@ public class ReportJobService {
         } catch (RuntimeException e) {
             log.warn("report job {} run failed: {}", jobId, e.getMessage());
             fail(job, run, owner, "JOB_ERROR", e.getMessage(), true);
+        } finally {
+            hb.cancel(false);
         }
         return true;
     }

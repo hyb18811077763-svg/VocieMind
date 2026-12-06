@@ -12,6 +12,7 @@ import org.apache.rocketmq.client.consumer.listener.ConsumeConcurrentlyStatus;
 import org.apache.rocketmq.client.consumer.listener.MessageListenerConcurrently;
 import org.apache.rocketmq.common.message.MessageExt;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -36,11 +37,18 @@ public class CollectResultConsumer implements SmartLifecycle {
     private final CollectResultService resultService;
     private final CollectV3Properties properties;
 
+    @Value("${eagle.mq.collect.transport:rocketmq}")
+    private String transportMode = "rocketmq";
+
     private DefaultMQPushConsumer consumer;
     private volatile boolean running;
 
     @Override
     public void start() {
+        if ("rabbitmq".equalsIgnoreCase(transportMode)) {
+            log.info("采集结果消费者已切换至 RabbitMQ，跳过 RocketMQ 拉取");
+            return;
+        }
         if (!properties.getRocketmq().isConsumersEnabled()) {
             log.info("结果消费者未启用（consumers-enabled=false）");
             return;
