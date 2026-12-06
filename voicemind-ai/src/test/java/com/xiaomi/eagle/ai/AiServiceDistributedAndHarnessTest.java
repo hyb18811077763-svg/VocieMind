@@ -6,13 +6,21 @@ import com.xiaomi.eagle.ai.v2.AiRequestService;
 import com.xiaomi.eagle.ai.v2.AiSessionGate;
 import com.xiaomi.eagle.ai.v2.AiV2Models;
 import com.xiaomi.eagle.ai.v2.harness.AnalysisSnapshotStore;
+import com.xiaomi.eagle.ai.v2.harness.ExecutionBudget;
+import com.xiaomi.eagle.ai.v2.harness.ExecutionMode;
+import com.xiaomi.eagle.ai.v2.harness.ExpertRole;
+import com.xiaomi.eagle.ai.v2.harness.G3AgentScopeMiddleware;
+import com.xiaomi.eagle.ai.v2.harness.HarnessRouteDraftAgent;
 import com.xiaomi.eagle.ai.v2.harness.OnDemandReportPort;
 import com.xiaomi.eagle.ai.v2.harness.RemoteAnalyticsPort;
+import com.xiaomi.eagle.ai.v2.harness.RoutePlan;
+import com.xiaomi.eagle.ai.v2.harness.RoutePlanPlanner;
 import com.xiaomi.eagle.ai.v2.spring.RedisCancelCoordinator;
-import com.xiaomi.eagle.ai.v2.harness.HarnessRouteDraftAgent;
 import com.xiaomi.eagle.ai.v2.spring.V2RouterAgent;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsEvidenceResponse;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsQueryResponse;
+import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsReadinessResponse;
+import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.DataSnapshotView;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.DayPointView;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.EvidenceItemView;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.MetricValueView;
@@ -21,7 +29,12 @@ import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.SkuBucketView;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.TagBucketView;
 import com.xiaomi.eagle.contract.api.ProductContractDtos.ProductResolveResponse;
 import com.xiaomi.eagle.contract.api.ProductContractDtos.ScopeTokenResponse;
+import com.xiaomi.eagle.contract.api.ReportContractDtos.OnDemandReportRequest;
 import com.xiaomi.eagle.contract.api.ReportContractDtos.OnDemandReportResponse;
+import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.middleware.ActingInput;
+import org.mockito.ArgumentCaptor;
+import reactor.core.publisher.Flux;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -37,6 +50,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -120,10 +134,15 @@ class AiServiceDistributedAndHarnessTest {
                 Map.entry("Q/N", new MetricValueView("Q/N", "Q/N", "RATIO", null, null, "UNKNOWN", null, null, "no tags")),
                 Map.entry("P/C", new MetricValueView("P/C", "正面率", "RATIO", 60.0d, null, "OK", 18L, 30L, null))
         );
+        when(remoteAnalytics.readiness(anyString(), any()))
+                .thenReturn(new AnalyticsReadinessResponse(
+                        true, null, "ready", false, "sdv-ai-1",
+                        "ds:电商:demo", "ds:电商:demo|sku:P0001",
+                        LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 17), 30L, 1));
         when(remoteAnalytics.query(anyString(), any()))
                 .thenReturn(new AnalyticsQueryResponse(
                         "q-ai-1", "ds:电商:demo", "OK", List.of(),
-                        "l6-metric-contract-v3", "metric-policy-v1", "rv-ai-1", "dv-ai-1",
+                        "l6-metric-contract-v3", "metric-policy-v1", "rv-ai-1", "sdv-ai-1",
                         30L, 30L, 6L, 18L, 6L, 0L, 1.0d, 0.83d,
                         metrics, metrics, new PolicyVerdictView("FALSE", 0.0, List.of("flat"), "metric-policy-v1"),
                         List.of(new DayPointView("2026-11-15", 30L, 30L, 6L, 20.0d, "OK")),
@@ -135,6 +154,14 @@ class AiServiceDistributedAndHarnessTest {
                         "ev-ai-1", "OK", List.of(), "rv-ai-1", 1L, 0, 5,
                         List.of(new EvidenceItemView(364L, "DEMO-364", "rv-ai-1", "P0001", "模拟商城A",
                                 "差评", -1, "2026-11-13T10:00:00", "配送速度体验欠佳，需要改善", List.of(59L)))));
+        when(remoteAnalytics.createSnapshot(anyString(), any()))
+                .thenReturn(new DataSnapshotView(
+                        "ds-ai-snap-1", "ds:电商:demo", List.of("P0001"), List.of(),
+                        LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 17),
+                        "l6-metric-contract-v3", "metric-policy-v1", "sdv-ai-1", "rv-ai-1",
+                        "dig-ai-snap-1", "sh-ai-1",
+                        Map.of("T", 30), List.of(), List.of(), List.of(),
+                        "2026-12-06T10:00:00", "2026-12-09T10:00:00"));
         when(onDemandReportPort.save(any()))
                 .thenReturn(new OnDemandReportResponse(99L, 9901L, 1, "DAILY",
                         LocalDate.of(2026, 11, 15), "ds:电商:demo|sku:P0001", "FULL", "dig-on-demand", true));
@@ -172,11 +199,11 @@ class AiServiceDistributedAndHarnessTest {
                                 {
                                   "sessionId": "sess-harness-e2e-1",
                                   "requestId": "req-harness-t1-001",
-                                  "question": "P0001 最近一周差评率是多少？",
+                                  "question": "P0001 差评率是多少？",
                                   "datasetKey": "ds:电商:demo",
                                   "sku": "P0001",
-                                  "startDate": "2026-11-10",
-                                  "endDate": "2026-11-16"
+                                  "from": "2026-11-10",
+                                  "to": "2026-11-16"
                                 }
                                 """))
                 .andExpect(status().isAccepted())
@@ -198,11 +225,11 @@ class AiServiceDistributedAndHarnessTest {
                                 {
                                   "sessionId": "sess-harness-e2e-1",
                                   "requestId": "req-harness-rpt-002",
-                                  "question": "基于刚才的分析生成今日日报",
+                                  "question": "基于刚才的分析生成日报并保存",
                                   "datasetKey": "ds:电商:demo",
                                   "sku": "P0001",
-                                  "startDate": "2026-11-10",
-                                  "endDate": "2026-11-16"
+                                  "from": "2026-11-10",
+                                  "to": "2026-11-16"
                                 }
                                 """))
                 .andExpect(status().isAccepted())
@@ -210,7 +237,15 @@ class AiServiceDistributedAndHarnessTest {
 
         AiV2Models.RequestView rptView = waitTerminal("req-harness-rpt-002", submitT1, visitorCookie);
         assertThat(rptView.state()).isEqualTo("SUCCEEDED");
-        verify(onDemandReportPort, atLeastOnce()).save(any());
+        ArgumentCaptor<OnDemandReportRequest> captor = ArgumentCaptor.forClass(OnDemandReportRequest.class);
+        verify(onDemandReportPort, atLeastOnce()).save(captor.capture());
+        OnDemandReportRequest savedReportReq = captor.getValue();
+        assertThat(savedReportReq.dataSnapshotId()).isEqualTo("ds-ai-snap-1");
+        assertThat(savedReportReq.dataSnapshotDigest()).isEqualTo("dig-ai-snap-1");
+        assertThat(savedReportReq.dataVersion()).isEqualTo("sdv-ai-1");
+        assertThat(savedReportReq.resultVersion()).isEqualTo("rv-ai-1");
+        assertThat(savedReportReq.analysisSnapshotId()).isNotBlank().startsWith("snap-");
+        assertThat(savedReportReq.requireAnalyticsSnapshot()).isTrue();
 
         // 6) SSE /events with Last-Event-ID=1 replays missed events cleanly
         mockMvc.perform(get("/api/ai/requests/req-harness-t1-001/events")
@@ -235,7 +270,22 @@ class AiServiceDistributedAndHarnessTest {
                         LocalDate.parse(savedSnap.getStartDate()), LocalDate.parse(savedSnap.getEndDate()))
                         .orElseThrow(),
                 "fp-1");
-        assertThat(snapshotStore.isReusable(savedSnap, matchingRoute, null)).isTrue();
+        assertThat(snapshotStore.isReusable(savedSnap, matchingRoute, "sdv-ai-1")).isTrue();
+        assertThat(snapshotStore.isReusable(savedSnap, matchingRoute, "sdv-other")).isFalse();
+        assertThat(snapshotStore.isReusable(savedSnap, matchingRoute, null)).isFalse();
+        assertThat(snapshotStore.isReusable(savedSnap, matchingRoute, "")).isFalse();
+
+        com.xiaomi.eagle.ai.v2.harness.AnalysisSnapshotEntity noVerSnap =
+                new com.xiaomi.eagle.ai.v2.harness.AnalysisSnapshotEntity();
+        noVerSnap.setId(savedSnap.getId());
+        noVerSnap.setDatasetKey(savedSnap.getDatasetKey());
+        noVerSnap.setSkusJson(savedSnap.getSkusJson());
+        noVerSnap.setStartDate(savedSnap.getStartDate());
+        noVerSnap.setEndDate(savedSnap.getEndDate());
+        noVerSnap.setMetricContractVersion(savedSnap.getMetricContractVersion());
+        noVerSnap.setFindingsJson(savedSnap.getFindingsJson());
+        noVerSnap.setDataVersion(null);
+        assertThat(snapshotStore.isReusable(noVerSnap, matchingRoute, "sdv-ai-1")).isFalse();
 
         AiV2Models.PinnedRoute diffSkuRoute = new AiV2Models.PinnedRoute(
                 "r-sku",
@@ -243,7 +293,7 @@ class AiServiceDistributedAndHarnessTest {
                 List.of("P0002"),
                 matchingRoute.context(),
                 "fp-2");
-        assertThat(snapshotStore.isReusable(savedSnap, diffSkuRoute, null)).isFalse();
+        assertThat(snapshotStore.isReusable(savedSnap, diffSkuRoute, "sdv-ai-1")).isFalse();
 
         AiV2Models.PinnedRoute diffDateRoute = new AiV2Models.PinnedRoute(
                 "r-date",
@@ -251,18 +301,180 @@ class AiServiceDistributedAndHarnessTest {
                 List.of("P0001"),
                 matchingRoute.context(),
                 "fp-3");
-        assertThat(snapshotStore.isReusable(savedSnap, diffDateRoute, null)).isFalse();
+        assertThat(snapshotStore.isReusable(savedSnap, diffDateRoute, "sdv-ai-1")).isFalse();
 
-        // 8) Stage-1 HarnessRouteDraftAgent guarantees 0 toolCalls and identical route extraction
+        // 8) Stage-1 HarnessRouteDraftAgent locks T1/T2/T3/clarification/on-demand behavior with 0 tool/expert calls
         HarnessRouteDraftAgent draftAgent = new HarnessRouteDraftAgent(legacyRouterAgent);
-        AiV2Models.RouteIntent sampleIntent = new AiV2Models.RouteIntent(
-                "P0001 最近7天负面趋势如何？", "OVERVIEW", "P0001", null, "ds:电商:demo",
-                LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 16), false, List.of(), true);
-        var p1 = legacyRouterAgent.route("P0001 最近7天负面趋势如何？", "", sampleIntent, null, null, null);
-        var p2 = draftAgent.route("P0001 最近7天负面趋势如何？", "", sampleIntent, null, null, null);
-        assertThat(p2.task()).isEqualTo(p1.task());
-        assertThat(p2.candidateSku()).isEqualTo(p1.candidateSku());
-        assertThat(p2.source()).startsWith("HARNESS_DRAFT_");
+        List<String> fixedPrompts = List.of(
+                "P0001 最近一周差评率是多少？",
+                "分析 P0001 最近一周负面原因",
+                "调查 P0001 差评上升原因并评估风险",
+                "帮我查一下差评",
+                "基于刚才的分析生成今日日报"
+        );
+        for (String q : fixedPrompts) {
+            com.xiaomi.eagle.ai.agentscope.AiRunContext stageCtx = new com.xiaomi.eagle.ai.agentscope.AiRunContext(
+                    "req-stage1-" + Math.abs(q.hashCode()), "owner-1", "sess-stage1",
+                    System.currentTimeMillis(), 5000L, 10000L, 3, 2, e -> {}, null);
+            com.xiaomi.eagle.ai.v2.AiExecutionState stageState = new com.xiaomi.eagle.ai.v2.AiExecutionState(stageCtx);
+            AiV2Models.RouteIntent sampleIntent = new AiV2Models.RouteIntent(
+                    q, "OVERVIEW", "P0001", null, "ds:电商:demo",
+                    LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 16), false, List.of(), true);
+            var p1 = legacyRouterAgent.route(q, "", sampleIntent, null, stageCtx, stageState);
+            var p2 = draftAgent.route(q, "", sampleIntent, null, stageCtx, stageState);
+            assertThat(p2.task()).isEqualTo(p1.task());
+            assertThat(p2.source()).startsWith("HARNESS_DRAFT_");
+            assertThat(stageCtx.toolCalls()).isZero();
+            assertThat(stageState.attempts()).isEmpty();
+        }
+    }
+
+    @Test
+    void onDemandRequeriesWhenDataVersionUpdatedAndBlocksPublishWhenSnapshotFreezeFails() throws Exception {
+        // 1) T1 写入 sdv-ai-1 快照
+        MvcResult t1Res = mockMvc.perform(post("/api/ai/requests")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "sessionId": "sess-ver-shift-1",
+                                  "requestId": "req-ver-t1-001",
+                                  "question": "P0001 差评率是多少？",
+                                  "datasetKey": "ds:电商:demo",
+                                  "sku": "P0001",
+                                  "from": "2026-11-10",
+                                  "to": "2026-11-16"
+                                }
+                                """))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        Cookie cookie = t1Res.getResponse().getCookie("EAGLE_AI_VISITOR");
+        assertThat(waitTerminal("req-ver-t1-001", t1Res, cookie).state()).isEqualTo("SUCCEEDED");
+
+        // 2) 上游补数导致 dataVersion 变为 sdv-ai-2 -> 不得复用旧快照，必须重查并带新版本冻结
+        when(remoteAnalytics.readiness(anyString(), any()))
+                .thenReturn(new AnalyticsReadinessResponse(
+                        true, null, "ready", false, "sdv-ai-2",
+                        "ds:电商:demo", "ds:电商:demo|sku:P0001",
+                        LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 17), 35L, 1));
+        AnalyticsQueryResponse baseQuery = remoteAnalytics.query("tok", null);
+        when(remoteAnalytics.query(anyString(), any())).thenReturn(new AnalyticsQueryResponse(
+                "q-ai-2", baseQuery.datasetKey(), baseQuery.dataStatus(), baseQuery.reasons(),
+                baseQuery.metricContractVersion(), baseQuery.policyVersion(), "rv-ai-2", "sdv-ai-2",
+                baseQuery.total(), baseQuery.confirmed(), baseQuery.negative(),
+                baseQuery.positive(), baseQuery.neutral(), baseQuery.unconfirmed(),
+                baseQuery.sentimentCoverage(), baseQuery.tagCoverage(),
+                baseQuery.metrics(), baseQuery.previousMetrics(), baseQuery.riseVerdict(),
+                baseQuery.trendPoints(), baseQuery.tags(), baseQuery.skus(),
+                baseQuery.targetIndices(), baseQuery.missingIndices()));
+        when(remoteAnalytics.createSnapshot(anyString(), any()))
+                .thenReturn(new DataSnapshotView(
+                        "ds-ai-snap-2", "ds:电商:demo", List.of("P0001"), List.of(),
+                        LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 17),
+                        "l6-metric-contract-v3", "metric-policy-v1", "sdv-ai-2", "rv-ai-2",
+                        "dig-ai-snap-2", "sh-ai-2",
+                        Map.of("T", 30), List.of(), List.of(), List.of(),
+                        "2026-12-06T10:00:00", "2026-12-09T10:00:00"));
+
+        MvcResult odRes = mockMvc.perform(post("/api/ai/requests")
+                        .cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "sessionId": "sess-ver-shift-1",
+                                  "requestId": "req-ver-od-002",
+                                  "question": "基于刚才的分析生成日报并保存",
+                                  "datasetKey": "ds:电商:demo",
+                                  "sku": "P0001",
+                                  "from": "2026-11-10",
+                                  "to": "2026-11-16"
+                                }
+                                """))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        assertThat(waitTerminal("req-ver-od-002", odRes, cookie).state()).isEqualTo("SUCCEEDED");
+        ArgumentCaptor<OnDemandReportRequest> captor = ArgumentCaptor.forClass(OnDemandReportRequest.class);
+        verify(onDemandReportPort, atLeastOnce()).save(captor.capture());
+        OnDemandReportRequest freshReq = captor.getValue();
+        assertThat(freshReq.dataVersion()).isEqualTo("sdv-ai-2");
+        assertThat(freshReq.resultVersion()).isEqualTo("rv-ai-2");
+        assertThat(freshReq.dataSnapshotId()).isEqualTo("ds-ai-snap-2");
+        assertThat(freshReq.analysisSnapshotId()).isNull();
+
+        // 3) 若冻结 Analytics DataSnapshot 失败 -> 请求必须 FAILED(SNAPSHOT_FREEZE_FAILED)，且禁止保存正式报告
+        org.mockito.Mockito.reset(onDemandReportPort);
+        when(remoteAnalytics.createSnapshot(anyString(), any()))
+                .thenThrow(new IllegalStateException("Analytics freeze timeout"));
+        MvcResult freezeFailRes = mockMvc.perform(post("/api/ai/requests")
+                        .cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "sessionId": "sess-ver-shift-1",
+                                  "requestId": "req-ver-freeze-fail-003",
+                                  "question": "再次生成日报并保存",
+                                  "datasetKey": "ds:电商:demo",
+                                  "sku": "P0001",
+                                  "from": "2026-11-10",
+                                  "to": "2026-11-16"
+                                }
+                                """))
+                .andExpect(status().isAccepted())
+                .andReturn();
+        AiV2Models.RequestView failView = waitTerminal("req-ver-freeze-fail-003", freezeFailRes, cookie);
+        assertThat(failView.state()).isEqualTo("FAILED");
+        assertThat(failView.errorCode()).isEqualTo("SNAPSHOT_FREEZE_FAILED");
+        verify(onDemandReportPort, never()).save(any());
+    }
+
+    @Test
+    void agentScopeMiddlewareAndRoutePlanEnforceExpertToolWriteAndBudget() throws Exception {
+        AiV2Models.PinnedRoute pinned = new AiV2Models.PinnedRoute(
+                "r-mw-1",
+                new AiV2Models.RouteIntent("P0001 最近7天差评率是多少？", "OVERVIEW", "P0001", null,
+                        "ds:电商:demo", LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 16),
+                        false, List.of(), true),
+                List.of("P0001"),
+                productScopePort.openContext("r-mw-1", "ds:电商:demo", "P0001",
+                        LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 16)).orElseThrow(),
+                "fp-mw");
+        com.xiaomi.eagle.ai.agentscope.AiRunContext ctx = new com.xiaomi.eagle.ai.agentscope.AiRunContext(
+                "r-mw-1", "owner-1", "sess-mw-1",
+                System.currentTimeMillis(), 5000L, 10000L, 3, 2, e -> {}, null);
+        com.xiaomi.eagle.ai.v2.AiExecutionState state = new com.xiaomi.eagle.ai.v2.AiExecutionState(ctx);
+        RoutePlan readOnlyPlan = RoutePlanPlanner.plan(pinned, new ExecutionBudget(ctx, 2, 2), false);
+        assertThat(readOnlyPlan.mode()).isEqualTo(ExecutionMode.T1_DIRECT);
+        assertThat(readOnlyPlan.writeAuthorized()).isFalse();
+
+        G3AgentScopeMiddleware mw = new G3AgentScopeMiddleware(readOnlyPlan, ExpertRole.DATA_AGENT, state);
+        List<?> deniedWrite = mw.onActing(null, null,
+                        new ActingInput(List.of(new ToolUseBlock("c1", "save_on_demand_report", Map.of()))),
+                        in -> Flux.empty())
+                .collectList().block();
+        assertThat(deniedWrite).hasSize(1);
+        assertThat(deniedWrite.get(0)).isInstanceOf(io.agentscope.core.event.AllToolsDeniedEvent.class);
+
+        G3AgentScopeMiddleware wrongExpert = new G3AgentScopeMiddleware(readOnlyPlan, ExpertRole.ACTION_AGENT, state);
+        List<?> deniedExpert = wrongExpert.onActing(null, null,
+                        new ActingInput(List.of(new ToolUseBlock("c2", "summarize_metrics", Map.of()))),
+                        in -> Flux.empty())
+                .collectList().block();
+        assertThat(deniedExpert).hasSize(1);
+        assertThat(deniedExpert.get(0)).isInstanceOf(io.agentscope.core.event.AllToolsDeniedEvent.class);
+
+        // 扩权升级到 v2 才放行写工具
+        RoutePlan upgraded = readOnlyPlan.upgradeToV2(
+                Set.of(ExpertRole.ACTION_AGENT), Set.of("save_on_demand_report"), true, "TEST_UPGRADE");
+        assertThat(upgraded.planVersion()).isEqualTo(2);
+        G3AgentScopeMiddleware upgradedMw = new G3AgentScopeMiddleware(upgraded, ExpertRole.ACTION_AGENT, state);
+        java.util.concurrent.atomic.AtomicBoolean forwarded = new java.util.concurrent.atomic.AtomicBoolean(false);
+        upgradedMw.onActing(null, null,
+                        new ActingInput(List.of(new ToolUseBlock("c3", "save_on_demand_report", Map.of()))),
+                        in -> {
+                            forwarded.set(true);
+                            return Flux.empty();
+                        })
+                .collectList().block();
+        assertThat(forwarded.get()).isTrue();
     }
 
     @Test

@@ -49,6 +49,9 @@ public final class AiExecutionState {
     private volatile MetricModels.MetricComputation previousComputation;
     private volatile MetricPolicy.PolicyVerdict trendPolicyVerdict;
     private volatile Map<String, Object> finalizedDraft;
+    private volatile String sourceDataVersion;
+    private volatile String resultVersion;
+    private volatile com.xiaomi.eagle.ai.v2.harness.RoutePlan approvedRoutePlan;
 
     public AiExecutionState(AiRunContext context) {
         this.context = context;
@@ -164,6 +167,46 @@ public final class AiExecutionState {
         if (computation != null) {
             this.primaryComputation = computation;
             this.usedL6Direct.set(true);
+            if (computation.snapshot() != null) {
+                String dv = computation.snapshot().dataVersion();
+                if (dv != null && !dv.isBlank()) {
+                    this.sourceDataVersion = dv.trim();
+                }
+                String rv = computation.snapshot().resultVersion();
+                if (rv != null && !rv.isBlank()) {
+                    this.resultVersion = rv.trim();
+                }
+            }
+        }
+    }
+
+    public String sourceDataVersion() {
+        return sourceDataVersion;
+    }
+
+    public void setSourceDataVersion(String sourceDataVersion) {
+        if (sourceDataVersion != null && !sourceDataVersion.isBlank()) {
+            this.sourceDataVersion = sourceDataVersion.trim();
+        }
+    }
+
+    public String resultVersion() {
+        return resultVersion;
+    }
+
+    public void setResultVersion(String resultVersion) {
+        if (resultVersion != null && !resultVersion.isBlank()) {
+            this.resultVersion = resultVersion.trim();
+        }
+    }
+
+    public com.xiaomi.eagle.ai.v2.harness.RoutePlan approvedRoutePlan() {
+        return approvedRoutePlan;
+    }
+
+    public void pinRoutePlan(com.xiaomi.eagle.ai.v2.harness.RoutePlan plan) {
+        if (plan != null) {
+            this.approvedRoutePlan = plan;
         }
     }
 
@@ -332,6 +375,9 @@ public final class AiExecutionState {
         map.put("remainingMs", remainingMillis());
         map.put("cancelled", cancelled());
         map.put("blockReason", blockReason());
+        map.put("sourceDataVersion", sourceDataVersion);
+        map.put("resultVersion", resultVersion);
+        map.put("planVersion", approvedRoutePlan == null ? null : approvedRoutePlan.planVersion());
         return map;
     }
 }

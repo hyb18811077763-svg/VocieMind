@@ -71,6 +71,14 @@ public class AnalyticsRemoteClient {
                 .body(DataSnapshotView.class);
     }
 
+    public DataSnapshotView getSnapshot(String scopeToken, String snapshotId) {
+        return restClient.get()
+                .uri("/internal/v1/analytics/snapshots/{snapshotId}", snapshotId)
+                .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, scopeToken)
+                .retrieve()
+                .body(DataSnapshotView.class);
+    }
+
     public SnapshotLeaseResponse acquireLease(String scopeToken, String snapshotId,
                                               String reportVersionId, long ttlDays) {
         return restClient.post()

@@ -3,6 +3,7 @@ package com.xiaomi.eagle.analytics;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsQueryRequest;
+import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsReadinessRequest;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.DataSnapshotCreateRequest;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.SnapshotLeaseRequest;
 import com.xiaomi.eagle.contract.auth.RedisScopeRefStore;
@@ -195,7 +196,7 @@ class AnalyticsSecurityAndSnapshotTest {
                 "day", List.of("T", "C", "N", "N/C", "PSI"), List.of(),
                 true, true, false, "INTERACTIVE");
 
-        mockMvc.perform(post("/internal/v1/analytics/query")
+        MvcResult qRes = mockMvc.perform(post("/internal/v1/analytics/query")
                         .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, token)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(okReq)))
@@ -203,7 +204,36 @@ class AnalyticsSecurityAndSnapshotTest {
                 .andExpect(jsonPath("$.dataStatus").value("OK"))
                 .andExpect(jsonPath("$.total").value(30))
                 .andExpect(jsonPath("$.metrics.PSI.value").value(50.0))
-                .andExpect(jsonPath("$.metrics['N/C'].value").value(20.0));
+                .andExpect(jsonPath("$.metrics['N/C'].value").value(20.0))
+                .andReturn();
+        JsonNode qJson = mapper.readTree(qRes.getResponse().getContentAsString());
+        String queryDataVersion = qJson.path("dataVersion").asText();
+        String queryResultVersion = qJson.path("resultVersion").asText();
+        assertThat(queryDataVersion).startsWith("sdv-");
+        assertThat(queryResultVersion).isNotBlank().isNotEqualTo(queryDataVersion);
+
+        AnalyticsReadinessRequest readyReq = new AnalyticsReadinessRequest(
+                "ds:demo", List.of("P0001"),
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 8),
+                "ds:demo|sku:P0001", List.of());
+        MvcResult rRes = mockMvc.perform(post("/internal/v1/analytics/readiness")
+                        .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(readyReq)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.ready").value(true))
+                .andReturn();
+        String readinessDataVersion = mapper.readTree(rRes.getResponse().getContentAsString())
+                .path("dataVersion").asText();
+        assertThat(readinessDataVersion).isEqualTo(queryDataVersion);
+        assertThat(AuthorizedEsQueryEngine.computeSourceDataVersion(
+                "ds:demo", List.of("P0001"), List.of("京东"),
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 8), 30L, 1795777185181000L))
+                .isNotEqualTo(queryDataVersion);
+        assertThat(AuthorizedEsQueryEngine.computeSourceDataVersion(
+                "ds:demo", List.of("P0001"), List.of(),
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 8), 31L, 1795777185181000L))
+                .isNotEqualTo(queryDataVersion);
 
         // 1) 越权 SKU -> 403
         AnalyticsQueryRequest forbiddenReq = new AnalyticsQueryRequest(

@@ -29,8 +29,46 @@ public final class ReportContractDtos {
             List<String> coreIssues,
             List<Map<String, Object>> evidence,
             List<String> suggestions,
-            List<String> verificationChecks
+            List<String> verificationChecks,
+            String analysisSnapshotId,
+            String dataVersion,
+            String resultVersion,
+            String metricContractVersion,
+            LocalDate fromDate,
+            LocalDate toDate,
+            List<String> platforms,
+            Boolean requireAnalyticsSnapshot
     ) {
+        public OnDemandReportRequest {
+            platforms = platforms == null ? List.of() : List.copyOf(platforms);
+        }
+
+        public OnDemandReportRequest(
+                String idempotencyKey,
+                String sessionId,
+                String requestId,
+                String ownerUser,
+                String reportType,
+                LocalDate bizDate,
+                String scopeKey,
+                String datasetKey,
+                String sku,
+                String dataSnapshotId,
+                String dataSnapshotDigest,
+                String headline,
+                String factsSentence,
+                String conclusion,
+                Map<String, Object> metrics,
+                List<Map<String, Object>> trend,
+                List<String> coreIssues,
+                List<Map<String, Object>> evidence,
+                List<String> suggestions,
+                List<String> verificationChecks) {
+            this(idempotencyKey, sessionId, requestId, ownerUser, reportType, bizDate, scopeKey,
+                    datasetKey, sku, dataSnapshotId, dataSnapshotDigest, headline, factsSentence,
+                    conclusion, metrics, trend, coreIssues, evidence, suggestions, verificationChecks,
+                    null, null, null, null, null, null, List.of(), Boolean.TRUE);
+        }
     }
 
     public record OnDemandReportResponse(

@@ -40,10 +40,18 @@ public final class MetricModels {
      */
     public record MetricSnapshot(long total, long confirmed, long negative, long completeTagNegative,
                                  long tagHits, long taggedTotal, Long watermarkEpochMillis,
-                                 QueryDataStatus dataStatus, List<String> reasons, String resultVersion) {
+                                 QueryDataStatus dataStatus, List<String> reasons, String resultVersion,
+                                 String dataVersion) {
 
         public MetricSnapshot {
             reasons = reasons == null ? List.of() : List.copyOf(reasons);
+        }
+
+        public MetricSnapshot(long total, long confirmed, long negative, long completeTagNegative,
+                              long tagHits, long taggedTotal, Long watermarkEpochMillis,
+                              QueryDataStatus dataStatus, List<String> reasons, String resultVersion) {
+            this(total, confirmed, negative, completeTagNegative, tagHits, taggedTotal,
+                    watermarkEpochMillis, dataStatus, reasons, resultVersion, null);
         }
 
         /** 情感确认覆盖率；T=0 时为 null（不可除，不是 0%）。 */

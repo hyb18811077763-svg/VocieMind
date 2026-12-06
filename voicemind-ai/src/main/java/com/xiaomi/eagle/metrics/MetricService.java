@@ -101,7 +101,7 @@ public class MetricService {
                 resp.total(), resp.confirmed(), resp.negative(),
                 countOf(resp.metrics(), "K"), countOf(resp.metrics(), "Q"),
                 Math.round(resp.tagCoverage() * resp.negative()),
-                null, status, resp.reasons(), resp.resultVersion()
+                null, status, resp.reasons(), resp.resultVersion(), resp.dataVersion()
         );
         List<MetricContract.MetricId> ids = MetricContract.parseAll(req.metricIds());
         List<MetricModels.MetricValue> values = new ArrayList<>();

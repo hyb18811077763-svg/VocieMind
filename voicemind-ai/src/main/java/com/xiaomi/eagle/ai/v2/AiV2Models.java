@@ -252,10 +252,20 @@ public final class AiV2Models {
     public record EngineRequest(String requestId, String ownerHash, String sessionId, String question,
                                 LocalDate businessDate, String contextJson, String history,
                                 LocalDate pinnedFrom, LocalDate pinnedTo, List<String> pinnedPlatforms,
-                                PinnedRoute pinnedRoute) {
+                                PinnedRoute pinnedRoute,
+                                com.xiaomi.eagle.ai.v2.harness.RoutePlan routePlan) {
 
         public EngineRequest {
             pinnedPlatforms = pinnedPlatforms == null ? List.of() : List.copyOf(pinnedPlatforms);
+        }
+
+        /** 兼容 11 参构造：未显式传入 G2 签发的 RoutePlan。 */
+        public EngineRequest(String requestId, String ownerHash, String sessionId, String question,
+                             LocalDate businessDate, String contextJson, String history,
+                             LocalDate pinnedFrom, LocalDate pinnedTo, List<String> pinnedPlatforms,
+                             PinnedRoute pinnedRoute) {
+            this(requestId, ownerHash, sessionId, question, businessDate, contextJson, history,
+                    pinnedFrom, pinnedTo, pinnedPlatforms, pinnedRoute, null);
         }
 
         /** 兼容 10 参构造：未显式传入 PinnedRoute。 */
@@ -263,14 +273,14 @@ public final class AiV2Models {
                              LocalDate businessDate, String contextJson, String history,
                              LocalDate pinnedFrom, LocalDate pinnedTo, List<String> pinnedPlatforms) {
             this(requestId, ownerHash, sessionId, question, businessDate, contextJson, history,
-                    pinnedFrom, pinnedTo, pinnedPlatforms, null);
+                    pinnedFrom, pinnedTo, pinnedPlatforms, null, null);
         }
 
         /** 兼容旧构造：没有冻结范围（旧链路/测试）。 */
         public EngineRequest(String requestId, String ownerHash, String sessionId, String question,
                              LocalDate businessDate, String contextJson, String history) {
             this(requestId, ownerHash, sessionId, question, businessDate, contextJson, history,
-                    null, null, List.of(), null);
+                    null, null, List.of(), null, null);
         }
 
         public boolean pinned() {

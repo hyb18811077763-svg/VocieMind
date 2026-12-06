@@ -9,6 +9,7 @@ import com.xiaomi.eagle.ai.agentscope.AiRunContext;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.Msg;
+import io.agentscope.core.middleware.MiddlewareBase;
 import io.agentscope.core.model.ExecutionConfig;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.tool.Toolkit;
@@ -66,13 +67,24 @@ public class MigratedChatAgent {
      */
     public boolean callAgent(String name, String systemPrompt, String userInput, Toolkit toolkit,
                              AiRunContext ctx, long timeoutMs) {
+        return callAgent(name, systemPrompt, userInput, toolkit, null, ctx, timeoutMs);
+    }
+
+    /**
+     * 带工具与原生 {@link MiddlewareBase} 的 ReAct 调用。返回 true 表示 agent 正常结束。
+     */
+    public boolean callAgent(String name, String systemPrompt, String userInput, Toolkit toolkit,
+                             MiddlewareBase middleware, AiRunContext ctx, long timeoutMs) {
         if (!ready()) {
             return false;
         }
-        ReActAgent agent = base(ctx, name, systemPrompt)
+        ReActAgent.Builder builder = base(ctx, name, systemPrompt)
                 .toolkit(toolkit)
-                .maxIters(Math.max(2, Math.min(properties.getMaxRounds(), ctx.maxToolCalls() + 2)))
-                .build();
+                .maxIters(Math.max(2, Math.min(properties.getMaxRounds(), ctx.maxToolCalls() + 2)));
+        if (middleware != null) {
+            builder.middleware(middleware);
+        }
+        ReActAgent agent = builder.build();
         Msg message = await(ctx, agent.call(userInput, runtime(ctx)), timeoutMs);
         return message != null;
     }

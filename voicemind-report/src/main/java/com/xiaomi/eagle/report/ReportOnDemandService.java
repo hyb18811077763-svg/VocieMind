@@ -2,6 +2,7 @@ package com.xiaomi.eagle.report;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xiaomi.eagle.common.BusinessException;
+import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.DataSnapshotView;
 import com.xiaomi.eagle.contract.api.ProductContractDtos.ScopeTokenResponse;
 import com.xiaomi.eagle.contract.api.ReportContractDtos;
 import lombok.RequiredArgsConstructor;
@@ -14,9 +15,11 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -83,34 +86,49 @@ public class ReportOnDemandService {
             return toResponse(ver, req, false);
         }
 
-        // 2) 事务 A：分配稳定 versionId（status = PREPARING，页面与站内信不可见）
-        StagedOnDemand staged = inTx(() -> prepareOrReuseStaged(req, runId, bodyJson, digest));
-
-        // 3) 若引用 Analytics DataSnapshot (ds-*)，发布前在事务外确认保留租约
+        // 2) 新正式报告前置硬约束：强要求引用且可核验 Analytics DataSnapshot（ds-*）
+        boolean snapshotRequired = req.requireAnalyticsSnapshot() == null
+                || Boolean.TRUE.equals(req.requireAnalyticsSnapshot());
         String snapId = req.dataSnapshotId();
-        boolean needsAnalyticsLease = snapId != null && snapId.startsWith("ds-") && analyticsClient != null;
         String leaseScopeToken = null;
-        if (needsAnalyticsLease) {
-            if (productAuthClient == null) {
-                throw new SnapshotLeaseUnavailableException(snapId, String.valueOf(staged.versionId()),
-                        "缺少 ProductAuthRemoteClient，无法获取按需报告快照租约凭据");
+        if (snapshotRequired) {
+            if (snapId == null || !snapId.startsWith("ds-")) {
+                throw new BusinessException(400, "SNAPSHOT_REQUIRED: 新正式报告必须引用可追溯 Analytics DataSnapshot");
+            }
+            if (req.dataSnapshotDigest() == null || req.dataSnapshotDigest().isBlank()) {
+                throw new BusinessException(400, "SNAPSHOT_DIGEST_REQUIRED: 缺少 Analytics DataSnapshot 内容摘要");
+            }
+            if (analyticsClient == null || productAuthClient == null) {
+                throw new SnapshotLeaseUnavailableException(snapId, "precheck",
+                        "缺少 AnalyticsRemoteClient 或 ProductAuthRemoteClient，无法校验与保留数据快照");
             }
             List<String> skus = req.sku() == null || req.sku().isBlank() ? List.of() : List.of(req.sku().trim());
+            List<String> platforms = req.platforms() == null ? List.of() : req.platforms();
+            String datasetKey = req.datasetKey() != null && !req.datasetKey().isBlank()
+                    ? req.datasetKey() : req.scopeKey();
             ScopeTokenResponse tokenResp = productAuthClient.issueScopeToken(
-                    "report-worker", req.datasetKey() != null ? req.datasetKey() : req.scopeKey(),
-                    skus, skus.isEmpty());
+                    "report-worker", datasetKey, skus, skus.isEmpty(), platforms);
             if (tokenResp == null || tokenResp.scopeToken() == null || tokenResp.scopeToken().isBlank()) {
-                throw new SnapshotLeaseUnavailableException(snapId, String.valueOf(staged.versionId()),
+                throw new SnapshotLeaseUnavailableException(snapId, "precheck",
                         "获取按需报告 ScopeRefToken 失败，拒绝发布");
             }
             leaseScopeToken = tokenResp.scopeToken();
+            verifyRemoteAnalyticsSnapshot(leaseScopeToken, snapId, req, datasetKey, skus, platforms);
+        }
+
+        // 3) 事务 A：分配稳定 versionId（status = PREPARING，页面与站内信不可见）
+        StagedOnDemand staged = inTx(() -> prepareOrReuseStaged(req, runId, bodyJson, digest));
+
+        // 4) 若引用 Analytics DataSnapshot (ds-*)，发布前在事务外确认保留租约
+        boolean needsAnalyticsLease = snapshotRequired && snapId != null && snapId.startsWith("ds-");
+        if (needsAnalyticsLease) {
             long retentionDays = reportProperties == null ? 30L : reportProperties.getSnapshotRetentionDays();
             long safetyDays = reportProperties == null ? 7L : reportProperties.getSnapshotSafetyMarginDays();
             analyticsClient.acquireLeaseConfirmed(leaseScopeToken, snapId,
                     String.valueOf(staged.versionId()), retentionDays, safetyDays);
         }
 
-        // 4) 事务 B：正式提交 PUBLISHED + 指针 + PDF + Outbox
+        // 5) 事务 B：正式提交 PUBLISHED + 指针 + PDF + Outbox
         try {
             return inTx(() -> commitStaged(staged, req, digest));
         } catch (RuntimeException ex) {
@@ -337,6 +355,24 @@ public class ReportOnDemandService {
         root.put("onDemand", true);
         root.put("sessionId", req.sessionId());
         root.put("requestId", req.requestId());
+        if (req.analysisSnapshotId() != null) {
+            root.put("analysisSnapshotId", req.analysisSnapshotId());
+        }
+        if (req.dataSnapshotId() != null) {
+            root.put("dataSnapshotId", req.dataSnapshotId());
+        }
+        if (req.dataSnapshotDigest() != null) {
+            root.put("dataSnapshotDigest", req.dataSnapshotDigest());
+        }
+        if (req.dataVersion() != null) {
+            root.put("dataVersion", req.dataVersion());
+        }
+        if (req.resultVersion() != null) {
+            root.put("resultVersion", req.resultVersion());
+        }
+        if (req.metricContractVersion() != null) {
+            root.put("metricContractVersion", req.metricContractVersion());
+        }
         root.put("headline", req.headline());
         root.put("factsSentence", req.factsSentence());
         root.put("conclusion", req.conclusion());
@@ -354,6 +390,63 @@ public class ReportOnDemandService {
                 "coreIssues", req.coreIssues() == null ? List.of() : req.coreIssues(),
                 "suggestions", req.suggestions() == null ? List.of() : req.suggestions()));
         return root;
+    }
+
+    private void verifyRemoteAnalyticsSnapshot(String scopeToken,
+                                               String snapId,
+                                               ReportContractDtos.OnDemandReportRequest req,
+                                               String datasetKey,
+                                               List<String> skus,
+                                               List<String> platforms) {
+        DataSnapshotView verified;
+        try {
+            verified = analyticsClient.getSnapshot(scopeToken, snapId);
+        } catch (RuntimeException ex) {
+            throw new SnapshotLeaseUnavailableException(snapId, "precheck",
+                    "读取并核验 Analytics DataSnapshot 失败: " + ex.getMessage(), ex);
+        }
+        if (verified == null || !snapId.equals(verified.snapshotId())) {
+            throw new BusinessException(409, "SNAPSHOT_NOT_FOUND_OR_MISMATCH: Analytics 返回无效数据快照");
+        }
+        if (!Objects.equals(verified.datasetKey(), datasetKey)) {
+            throw new BusinessException(409, "SNAPSHOT_SCOPE_MISMATCH: 快照数据集与报告范围不一致");
+        }
+        if (!skus.isEmpty() && !Objects.equals(normalizeStrings(verified.skus()), normalizeStrings(skus))) {
+            throw new BusinessException(409, "SNAPSHOT_SCOPE_MISMATCH: 快照商品范围与报告请求不一致");
+        }
+        if (!platforms.isEmpty() && !Objects.equals(normalizeStrings(verified.platforms()), normalizeStrings(platforms))) {
+            throw new BusinessException(409, "SNAPSHOT_SCOPE_MISMATCH: 快照平台筛选与报告请求不一致");
+        }
+        if (req.fromDate() != null && !Objects.equals(verified.fromInclusive(), req.fromDate())) {
+            throw new BusinessException(409, "SNAPSHOT_WINDOW_MISMATCH: 快照起始日期与报告不一致");
+        }
+        if (req.toDate() != null && !Objects.equals(verified.toExclusive(), req.toDate().plusDays(1))) {
+            throw new BusinessException(409, "SNAPSHOT_WINDOW_MISMATCH: 快照结束日期与报告不一致");
+        }
+        if (req.dataVersion() != null && !req.dataVersion().isBlank()
+                && !Objects.equals(verified.dataVersion(), req.dataVersion())) {
+            throw new BusinessException(409, "SNAPSHOT_DATA_VERSION_MISMATCH: 快照数据版本与报告请求不一致");
+        }
+        if (req.metricContractVersion() != null && !req.metricContractVersion().isBlank()
+                && !Objects.equals(verified.metricContractVersion(), req.metricContractVersion())) {
+            throw new BusinessException(409, "SNAPSHOT_METRIC_VERSION_MISMATCH: 快照指标口径版本不一致");
+        }
+        if (!Objects.equals(verified.contentDigest(), req.dataSnapshotDigest())) {
+            throw new BusinessException(409, "SNAPSHOT_DIGEST_MISMATCH: 快照内容摘要与报告载荷不一致");
+        }
+    }
+
+    private static List<String> normalizeStrings(List<String> items) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        List<String> clean = items.stream()
+                .filter(s -> s != null && !s.isBlank())
+                .map(String::trim)
+                .distinct()
+                .sorted()
+                .toList();
+        return clean;
     }
 
     private String json(Object obj) {

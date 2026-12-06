@@ -28,10 +28,15 @@ public class HarnessRouteDraftAgent implements AiV2Router {
                                AiV2Models.ClarificationDraft pendingDraft,
                                AiRunContext context, AiExecutionState state) {
         int toolsBefore = context == null ? 0 : context.toolCalls();
+        int attemptsBefore = state == null ? 0 : state.attempts().size();
         RouteProposal raw = delegate.route(question, history, baseIntent, pendingDraft, context, state);
         if (context != null && context.toolCalls() != toolsBefore) {
             throw new IllegalStateException("Harness 阶段一禁止调用业务工具 toolCallsBefore="
                     + toolsBefore + " after=" + context.toolCalls());
+        }
+        if (state != null && state.attempts().size() != attemptsBefore) {
+            throw new IllegalStateException("Harness 阶段一禁止发起工具或专家委派 attemptsBefore="
+                    + attemptsBefore + " after=" + state.attempts().size());
         }
         if (raw == null) {
             return null;

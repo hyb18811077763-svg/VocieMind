@@ -43,6 +43,31 @@ public class RouteScopeGate {
         this.maxRangeDays = maxRangeDays <= 0 ? 92 : maxRangeDays;
     }
 
+    /** 增量授权升级或从 G2 冻结范围签发不可变执行计划 RoutePlan v1。 */
+    public com.xiaomi.eagle.ai.v2.harness.RoutePlan approvePlan(
+            AiV2Models.PinnedRoute pinned,
+            com.xiaomi.eagle.ai.v2.harness.ExecutionBudget budget,
+            boolean onDemandReportIntent) {
+        if (pinned == null || !pinned.pinnedContext()) {
+            throw new IllegalStateException("未冻结有效 QueryContext，拒绝签发 RoutePlan");
+        }
+        return com.xiaomi.eagle.ai.v2.harness.RoutePlanPlanner.plan(pinned, budget, onDemandReportIntent);
+    }
+
+    /** 扩权重新审批：再次核验数据集权限后从 RoutePlan vN 升级到 v(N+1)。 */
+    public com.xiaomi.eagle.ai.v2.harness.RoutePlan upgradePlan(
+            com.xiaomi.eagle.ai.v2.harness.RoutePlan current,
+            java.util.Set<com.xiaomi.eagle.ai.v2.harness.ExpertRole> extraExperts,
+            java.util.Set<String> extraTools,
+            boolean grantWrite,
+            String reason) {
+        if (current == null || current.pinnedRoute() == null) {
+            throw new IllegalStateException("缺少当前 RoutePlan，无法升级授权");
+        }
+        authorizeOnly(current.pinnedRoute().intent());
+        return current.upgradeToV2(extraExperts, extraTools, grantWrite, reason);
+    }
+
     /** 提交阶段只做授权预检：越权必须在 HTTP 层 403，不能先收单再后台失败。 */
     public String authorizeOnly(AiV2Models.RouteIntent intent) {
         return products.authorize(intent == null ? null : intent.datasetKey());

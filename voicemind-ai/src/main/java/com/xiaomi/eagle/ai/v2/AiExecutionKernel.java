@@ -225,19 +225,27 @@ public class AiExecutionKernel {
         AiV2Models.PinnedRoute route = gate.route();
         context.pinDatasetKey(route.datasetKey());
         context.pinWindow(route.startDate(), route.endDate());
-        context.emit("route_resolved", routePayload(route));
+        com.xiaomi.eagle.ai.v2.harness.RoutePlan approvedPlan = null;
+        if (route.pinnedContext()) {
+            boolean reportIntent = com.xiaomi.eagle.ai.v2.harness.RoutePlanPlanner.isReportIntent(record.getQuestion());
+            com.xiaomi.eagle.ai.v2.harness.ExecutionBudget sharedBudget =
+                    new com.xiaomi.eagle.ai.v2.harness.ExecutionBudget(context, 2, 2);
+            approvedPlan = routeGate.approvePlan(route, sharedBudget, reportIntent);
+            state.pinRoutePlan(approvedPlan);
+        }
+        context.emit("route_resolved", routePayload(route, approvedPlan));
 
         if (!state.usable()) {
             finishCancelled(record, context, state, state.blockReason());
             return;
         }
 
-        // 把 G2 冻结的 PinnedRoute 与窗口/平台一起交给引擎（阶段 III ReActAgent / G3 Tools 直连 L6）
+        // 把 G2 冻结的 PinnedRoute 与不可变执行计划 RoutePlan 一起交给引擎（阶段 II 受控编排）
         AiV2Models.EngineRequest request = new AiV2Models.EngineRequest(record.getRequestId(),
                 record.getOwnerHash(), record.getSessionId(), record.getQuestion(),
                 parseDate(record.getBusinessDate()), record.getContextJson(), history,
                 route.startDate(), route.endDate(),
-                route.intent() == null ? List.of() : route.intent().platforms(), route);
+                route.intent() == null ? List.of() : route.intent().platforms(), route, approvedPlan);
         AiV2Models.EngineAnswer answer = engine.answer(request, context, state);
 
         if (context.cancelled()) {
@@ -250,6 +258,13 @@ public class AiExecutionKernel {
         }
         if (answer == null) {
             finishFailed(record, context, state, "EMPTY_ANSWER", "问答引擎未返回结果");
+            return;
+        }
+        if ("FAILED".equalsIgnoreCase(answer.status()) || "ANALYTICS_QUERY_FAILED".equals(answer.fallbackReason())) {
+            finishFailed(record, context, state,
+                    answer.fallbackReason() != null && !answer.fallbackReason().isBlank()
+                            ? answer.fallbackReason() : "ANALYTICS_QUERY_FAILED",
+                    textOf(answer));
             return;
         }
 
@@ -315,11 +330,20 @@ public class AiExecutionKernel {
                             authEx.getMessage());
                     return;
                 } catch (RuntimeException writeEx) {
-                    if (writeEx.getMessage() != null && writeEx.getMessage().contains("403")) {
-                        finishFailed(record, context, state, "SCOPE_FORBIDDEN", writeEx.getMessage());
+                    String msg = writeEx.getMessage();
+                    if (msg != null && msg.contains("403")) {
+                        finishFailed(record, context, state, "SCOPE_FORBIDDEN", msg);
                         return;
                     }
-                    finishFailed(record, context, state, "REPORT_SAVE_FAILED", writeEx.getMessage());
+                    if (msg != null && msg.contains("SNAPSHOT_FREEZE")) {
+                        finishFailed(record, context, state, "SNAPSHOT_FREEZE_FAILED", msg);
+                        return;
+                    }
+                    if (msg != null && msg.contains("WRITE_NOT_AUTHORIZED")) {
+                        finishFailed(record, context, state, "WRITE_NOT_AUTHORIZED", msg);
+                        return;
+                    }
+                    finishFailed(record, context, state, "REPORT_SAVE_FAILED", msg);
                     return;
                 }
                 if (generatedReportMeta != null && !generatedReportMeta.isEmpty()) {
@@ -556,6 +580,11 @@ public class AiExecutionKernel {
     }
 
     private Map<String, Object> routePayload(AiV2Models.PinnedRoute route) {
+        return routePayload(route, null);
+    }
+
+    private Map<String, Object> routePayload(AiV2Models.PinnedRoute route,
+                                             com.xiaomi.eagle.ai.v2.harness.RoutePlan plan) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("datasetKey", route.datasetKey());
         payload.put("skus", route.skus());
@@ -569,6 +598,14 @@ public class AiExecutionKernel {
         payload.put("metricContractVersion", route.metricContractVersion());
         payload.put("policyVersion", route.policyVersion());
         payload.put("fingerprint", route.fingerprint());
+        if (plan != null) {
+            payload.put("planVersion", plan.planVersion());
+            payload.put("executionMode", plan.mode().name());
+            payload.put("allowedExperts", plan.allowedExperts().stream().map(Enum::name).toList());
+            payload.put("allowedTools", plan.allowedTools());
+            payload.put("writeAuthorized", plan.writeAuthorized());
+            payload.put("onDemandReportIntent", plan.onDemandReportIntent());
+        }
         return payload;
     }
 
@@ -591,6 +628,13 @@ public class AiExecutionKernel {
             merged.putAll(facts.metrics());
             answerView.put("metrics", merged);
         }
+        if (state != null && state.approvedRoutePlan() != null) {
+            answerView.putIfAbsent("planVersion", state.approvedRoutePlan().planVersion());
+            answerView.putIfAbsent("executionMode", state.approvedRoutePlan().mode().name());
+        }
+        if (state != null && state.sourceDataVersion() != null) {
+            answerView.putIfAbsent("dataVersion", state.sourceDataVersion());
+        }
         // 降级必须写在回答体里：前端只看 answer 也能看到「这份不是可信交付，缺什么」
         answerView.put("degraded", degraded);
         if (degraded) {
@@ -603,9 +647,14 @@ public class AiExecutionKernel {
         payload.put("modelCalls", context.modelCalls());
         payload.put("toolCalls", context.toolCalls());
         payload.put("configVersion", record.getSnapshotVersion());
+        payload.put("planVersion", state == null || state.approvedRoutePlan() == null
+                ? null : state.approvedRoutePlan().planVersion());
+        payload.put("dataVersion", state == null ? null : state.sourceDataVersion());
+        payload.put("resultVersion", facts != null && facts.resultVersion() != null
+                ? facts.resultVersion() : (state == null ? null : state.resultVersion()));
         // 后端确认范围随回答一起下发：前端「已确认范围」读这里，不靠提交前的筛选值猜
         if (facts != null && facts.route() != null && facts.route().pinnedContext()) {
-            payload.put("scope", routePayload(facts.route()));
+            payload.put("scope", routePayload(facts.route(), state == null ? null : state.approvedRoutePlan()));
         }
         payload.put("trusted", trustedPayload(facts));
         payload.put("gate", gatePayload(report, corrected));
@@ -796,7 +845,7 @@ public class AiExecutionKernel {
     }
 
     /**
-     * Task 2：外层 G4 验收通过后再复核权限与执行权，然后经 G3 写校验调用 ReportService 保存正式报告。
+     * Task 2：外层 G4 验收通过后复核权限、强制冻结可追溯 Analytics DataSnapshot、沿用同一 G2 RoutePlan 执行写校验并保存正式报告。
      */
     private Map<String, Object> commitOnDemandReportAfterG4(
             AiRequestRecord record,
@@ -806,55 +855,95 @@ public class AiExecutionKernel {
             AiRunContext context,
             AiExecutionState state) {
         routeGate.authorizeOnly(route.intent());
-        String callerUser = RouteHints.extractCallerUser(record.getRouteHintJson());
-        String snapId = answer.pendingOnDemandReport().dataSnapshotId();
-        String snapDigest = answer.pendingOnDemandReport().dataSnapshotDigest();
-        if (callerUser != null && !callerUser.isBlank() && remoteAnalyticsPort != null) {
-            com.xiaomi.eagle.contract.api.ProductContractDtos.ScopeTokenResponse tokenResp =
-                    remoteAnalyticsPort.issueScopeToken(
-                            callerUser,
-                            route.datasetKey(),
-                            route.skus(),
-                            route.skus().isEmpty(),
-                            route.intent() == null ? List.of() : route.intent().platforms());
-            if ((snapId == null || !snapId.startsWith("ds-")) && tokenResp != null && tokenResp.scopeToken() != null) {
-                try {
-                    java.time.LocalDate toEx = route.endDate() == null
-                            ? java.time.LocalDate.now().plusDays(1) : route.endDate().plusDays(1);
-                    com.xiaomi.eagle.contract.api.AnalyticsContractDtos.DataSnapshotView frozenSnap =
-                            remoteAnalyticsPort.createSnapshot(tokenResp.scopeToken(),
-                                    new com.xiaomi.eagle.contract.api.AnalyticsContractDtos.DataSnapshotCreateRequest(
-                                            record.getRequestId(),
-                                            route.datasetKey(),
-                                            route.skus(),
-                                            route.intent() == null ? List.of() : route.intent().platforms(),
-                                            route.startDate(),
-                                            toEx,
-                                            route.metricContractVersion(),
-                                            route.policyVersion(),
-                                            facts.resultVersion(),
-                                            facts.resultVersion(),
-                                            "STANDARD",
-                                            facts.metrics(),
-                                            facts.chartSeries(),
-                                            state == null ? List.of() : state.negativeTags(),
-                                            List.of(),
-                                            72));
-                    if (frozenSnap != null && frozenSnap.snapshotId() != null) {
-                        snapId = frozenSnap.snapshotId();
-                        snapDigest = frozenSnap.contentDigest();
-                    }
-                } catch (RuntimeException snapEx) {
-                    log.debug("optional analytics DataSnapshot freeze skipped for on-demand: {}", snapEx.getMessage());
-                }
-            }
+        com.xiaomi.eagle.ai.v2.harness.RoutePlan writePlan = state == null ? null : state.approvedRoutePlan();
+        if (writePlan == null || !writePlan.writeAuthorized()
+                || !writePlan.allowsExpert(com.xiaomi.eagle.ai.v2.harness.ExpertRole.ACTION_AGENT)
+                || !writePlan.allowsTool("save_on_demand_report")) {
+            throw new com.xiaomi.eagle.common.BusinessException(403,
+                    "WRITE_NOT_AUTHORIZED: 当前 G2 执行计划未授权按需报告写操作");
+        }
+        if (remoteAnalyticsPort == null) {
+            throw new IllegalStateException("SNAPSHOT_FREEZE_FAILED: 缺少 RemoteAnalyticsPort，无法冻结 Analytics DataSnapshot");
         }
         if (onDemandReportPort == null) {
-            return Map.of();
+            throw new IllegalStateException("REPORT_PORT_UNAVAILABLE: 缺少 OnDemandReportPort，无法保存正式报告");
         }
+
         com.xiaomi.eagle.contract.api.ReportContractDtos.OnDemandReportRequest pending = answer.pendingOnDemandReport();
+        String callerUser = RouteHints.extractCallerUser(record.getRouteHintJson());
+        String scopeSubject = (callerUser != null && !callerUser.isBlank()) ? callerUser : "ai-harness";
+        List<String> platforms = route.intent() == null ? List.of() : route.intent().platforms();
+        com.xiaomi.eagle.contract.api.ProductContractDtos.ScopeTokenResponse tokenResp =
+                remoteAnalyticsPort.issueScopeToken(
+                        scopeSubject,
+                        route.datasetKey(),
+                        route.skus(),
+                        route.skus().isEmpty(),
+                        platforms);
+        if (tokenResp == null || tokenResp.scopeToken() == null || tokenResp.scopeToken().isBlank()) {
+            throw new IllegalStateException("SNAPSHOT_FREEZE_FAILED: 签发 ScopeRefToken 失败，无法冻结数据快照");
+        }
+
+        String effectiveDataVersion = state.sourceDataVersion() != null
+                ? state.sourceDataVersion() : pending.dataVersion();
+        String effectiveResultVersion = facts.resultVersion() != null
+                ? facts.resultVersion()
+                : (state.resultVersion() != null ? state.resultVersion() : pending.resultVersion());
         Map<String, Object> finalMetrics = (facts != null && facts.metrics() != null && !facts.metrics().isEmpty())
                 ? facts.metrics() : pending.metrics();
+        java.time.LocalDate toEx = route.endDate() == null
+                ? java.time.LocalDate.now().plusDays(1) : route.endDate().plusDays(1);
+
+        com.xiaomi.eagle.contract.api.AnalyticsContractDtos.DataSnapshotCreateRequest createSnapReq =
+                new com.xiaomi.eagle.contract.api.AnalyticsContractDtos.DataSnapshotCreateRequest(
+                        record.getRequestId(),
+                        route.datasetKey(),
+                        route.skus(),
+                        platforms,
+                        route.startDate(),
+                        toEx,
+                        route.metricContractVersion(),
+                        route.policyVersion(),
+                        effectiveDataVersion,
+                        effectiveResultVersion,
+                        "STANDARD",
+                        finalMetrics,
+                        facts.chartSeries(),
+                        state.negativeTags(),
+                        List.of(),
+                        72);
+
+        com.xiaomi.eagle.contract.api.AnalyticsContractDtos.DataSnapshotView frozenSnap = null;
+        RuntimeException lastSnapErr = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (context.cancelled() || context.requestRemainingMillis() <= 0) {
+                break;
+            }
+            try {
+                frozenSnap = remoteAnalyticsPort.createSnapshot(tokenResp.scopeToken(), createSnapReq);
+                if (frozenSnap != null && frozenSnap.snapshotId() != null
+                        && frozenSnap.snapshotId().startsWith("ds-")
+                        && frozenSnap.contentDigest() != null && !frozenSnap.contentDigest().isBlank()) {
+                    break;
+                }
+            } catch (RuntimeException snapEx) {
+                lastSnapErr = snapEx;
+                log.warn("analytics DataSnapshot freeze attempt={} failed requestId={} msg={}",
+                        attempt + 1, record.getRequestId(), snapEx.getMessage());
+            }
+        }
+        if (frozenSnap == null || frozenSnap.snapshotId() == null || !frozenSnap.snapshotId().startsWith("ds-")
+                || frozenSnap.contentDigest() == null || frozenSnap.contentDigest().isBlank()) {
+            throw new IllegalStateException("SNAPSHOT_FREEZE_FAILED: Analytics 数据快照冻结失败，已阻断正式报告发布"
+                    + (lastSnapErr == null ? "" : "（" + lastSnapErr.getMessage() + "）"), lastSnapErr);
+        }
+
+        String snapId = frozenSnap.snapshotId();
+        String snapDigest = frozenSnap.contentDigest();
+        String snapDataVersion = frozenSnap.dataVersion() != null ? frozenSnap.dataVersion() : effectiveDataVersion;
+        String snapResultVersion = frozenSnap.resultVersion() != null ? frozenSnap.resultVersion() : effectiveResultVersion;
+        String snapMetricContractVersion = frozenSnap.metricContractVersion() != null
+                ? frozenSnap.metricContractVersion() : route.metricContractVersion();
         String finalConclusion = answer.narrative() != null && !answer.narrative().conclusion().isBlank()
                 ? answer.narrative().conclusion() : pending.conclusion();
 
@@ -879,15 +968,19 @@ public class AiExecutionKernel {
                         pending.coreIssues(),
                         pending.evidence(),
                         pending.suggestions(),
-                        pending.verificationChecks()
+                        pending.verificationChecks(),
+                        pending.analysisSnapshotId(),
+                        snapDataVersion,
+                        snapResultVersion,
+                        snapMetricContractVersion,
+                        route.startDate(),
+                        route.endDate(),
+                        platforms,
+                        Boolean.TRUE
                 );
 
         com.xiaomi.eagle.ai.v2.spring.V2ToolSession g3Session =
                 new com.xiaomi.eagle.ai.v2.spring.V2ToolSession(route, context, state, MAPPER);
-        com.xiaomi.eagle.ai.v2.harness.ExecutionBudget budget =
-                new com.xiaomi.eagle.ai.v2.harness.ExecutionBudget(context, 2, 2);
-        com.xiaomi.eagle.ai.v2.harness.RoutePlan writePlan =
-                com.xiaomi.eagle.ai.v2.harness.RoutePlanPlanner.plan(route, budget, true);
         com.xiaomi.eagle.ai.v2.harness.G3ToolSecurityMiddleware g3 =
                 new com.xiaomi.eagle.ai.v2.harness.G3ToolSecurityMiddleware(
                         writePlan, g3Session, new com.xiaomi.eagle.ai.v2.harness.ResultRegistry(), MAPPER);
@@ -904,6 +997,12 @@ public class AiExecutionKernel {
         reportExtra.put("versionNo", saved.versionNo());
         reportExtra.put("reportType", saved.reportType());
         reportExtra.put("mode", saved.mode());
+        reportExtra.put("analysisSnapshotId", pending.analysisSnapshotId());
+        reportExtra.put("dataSnapshotId", snapId);
+        reportExtra.put("dataSnapshotDigest", snapDigest);
+        reportExtra.put("dataVersion", snapDataVersion);
+        reportExtra.put("resultVersion", snapResultVersion);
+        reportExtra.put("planVersion", writePlan.planVersion());
         reportExtra.put("reportUrl", "/#/reports?versionId=" + saved.versionId());
         return reportExtra;
     }

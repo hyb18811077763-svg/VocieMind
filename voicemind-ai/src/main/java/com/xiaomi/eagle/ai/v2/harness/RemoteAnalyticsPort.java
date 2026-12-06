@@ -6,6 +6,8 @@ import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsEvidenceRequ
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsEvidenceResponse;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsQueryRequest;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsQueryResponse;
+import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsReadinessRequest;
+import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsReadinessResponse;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.DataSnapshotCreateRequest;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.DataSnapshotView;
 import com.xiaomi.eagle.contract.api.ProductContractDtos.ProductResolveRequest;
@@ -88,6 +90,16 @@ public class RemoteAnalyticsPort {
                 .body(req)
                 .retrieve()
                 .body(AnalyticsQueryResponse.class);
+    }
+
+    public AnalyticsReadinessResponse readiness(String scopeToken, AnalyticsReadinessRequest req) {
+        return analyticsClient.post()
+                .uri("/internal/v1/analytics/readiness")
+                .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, scopeToken)
+                .header(ServiceAuthHeaders.HEADER_CALLER_CLASS, "INTERACTIVE")
+                .body(req)
+                .retrieve()
+                .body(AnalyticsReadinessResponse.class);
     }
 
     public AnalyticsEvidenceResponse evidence(String scopeToken, AnalyticsEvidenceRequest req) {

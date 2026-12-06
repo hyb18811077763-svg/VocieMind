@@ -86,6 +86,21 @@ public class AnalysisSnapshotStore {
                     ? facts.conditionals() : (state == null ? List.of() : state.conditionals()));
             bundle.put("findings", registry == null ? List.of() : registry.findings());
 
+            String resVer = facts != null && facts.resultVersion() != null ? facts.resultVersion()
+                    : (state != null && state.resultVersion() != null ? state.resultVersion()
+                    : (state != null && state.primaryComputation() != null
+                    ? state.primaryComputation().snapshot().resultVersion() : null));
+            String sourceDataVer = state != null && state.sourceDataVersion() != null ? state.sourceDataVersion()
+                    : (state != null && state.primaryComputation() != null
+                    && state.primaryComputation().snapshot() != null
+                    ? state.primaryComputation().snapshot().dataVersion() : null);
+
+            bundle.put("sourceDataVersion", sourceDataVer);
+            bundle.put("resultVersion", resVer);
+            bundle.put("metricContractVersion", route.metricContractVersion());
+            bundle.put("planVersion", state != null && state.approvedRoutePlan() != null
+                    ? state.approvedRoutePlan().planVersion() : null);
+
             AnalysisSnapshotEntity entity = new AnalysisSnapshotEntity();
             entity.setId("snap-" + UUID.randomUUID().toString().substring(0, 12));
             entity.setSessionId(record.getSessionId());
@@ -97,11 +112,8 @@ public class AnalysisSnapshotStore {
             entity.setStartDate(route.startDate() == null ? null : route.startDate().toString());
             entity.setEndDate(route.endDate() == null ? null : route.endDate().toString());
             entity.setMetricContractVersion(route.metricContractVersion());
-            String resVer = facts != null && facts.resultVersion() != null ? facts.resultVersion()
-                    : (state != null && state.primaryComputation() != null
-                    ? state.primaryComputation().snapshot().resultVersion() : null);
             entity.setResultVersion(resVer);
-            entity.setDataVersion(resVer);
+            entity.setDataVersion(sourceDataVer);
             if (analyticsDataSnapshotId != null && !analyticsDataSnapshotId.isBlank()) {
                 entity.setDataSnapshotId(analyticsDataSnapshotId);
             }
@@ -147,8 +159,13 @@ public class AnalysisSnapshotStore {
         if (!Objects.equals(snap.getMetricContractVersion(), route.metricContractVersion())) {
             return false;
         }
-        if (expectedDataVersion != null && !expectedDataVersion.isBlank()
-                && snap.getDataVersion() != null && !Objects.equals(expectedDataVersion, snap.getDataVersion())) {
+        if (expectedDataVersion == null || expectedDataVersion.isBlank()) {
+            return false;
+        }
+        if (snap.getDataVersion() == null || snap.getDataVersion().isBlank()) {
+            return false;
+        }
+        if (!Objects.equals(expectedDataVersion.trim(), snap.getDataVersion().trim())) {
             return false;
         }
         return true;

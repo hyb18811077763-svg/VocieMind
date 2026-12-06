@@ -155,8 +155,22 @@ public final class AnalyticsContractDtos {
             List<String> skus,
             LocalDate fromInclusive,
             LocalDate toExclusive,
-            String scopeKey
+            String scopeKey,
+            List<String> platforms
     ) {
+        public AnalyticsReadinessRequest {
+            skus = skus == null ? List.of() : List.copyOf(skus);
+            platforms = platforms == null ? List.of() : List.copyOf(platforms);
+        }
+
+        public AnalyticsReadinessRequest(
+                String datasetKey,
+                List<String> skus,
+                LocalDate fromInclusive,
+                LocalDate toExclusive,
+                String scopeKey) {
+            this(datasetKey, skus, fromInclusive, toExclusive, scopeKey, List.of());
+        }
     }
 
     public record AnalyticsReadinessResponse(

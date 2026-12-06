@@ -47,9 +47,15 @@ public class ProductAuthRemoteClient {
     }
 
     public ScopeTokenResponse issueScopeToken(String subject, String datasetKey, List<String> skus, boolean allSkus) {
+        return issueScopeToken(subject, datasetKey, skus, allSkus, List.of());
+    }
+
+    public ScopeTokenResponse issueScopeToken(String subject, String datasetKey, List<String> skus,
+                                              boolean allSkus, List<String> platforms) {
         String traceId = traceId();
         ScopeTokenRequest req = new ScopeTokenRequest(
-                subject, datasetKey, skus, allSkus, List.of(), "voicemind-analytics", null, 900L);
+                subject, datasetKey, skus, allSkus, platforms == null ? List.of() : platforms,
+                "voicemind-analytics", null, 900L);
         JsonNode raw = postInternal("/internal/v1/auth/scope-token", subject, traceId, req);
         return mapper.convertValue(raw.path("data").isMissingNode() ? raw : raw.path("data"),
                 ScopeTokenResponse.class);

@@ -100,6 +100,15 @@ class ReportServiceSmokeAndLeaseTest {
     void onDemandReportWritesVersionAndOutboxAndDeduplicates() throws Exception {
         when(authClient.issueScopeToken(anyString(), anyString(), anyList(), anyBoolean()))
                 .thenReturn(new ScopeTokenResponse("tok-ondemand-1", "sr-od-1", 1L, 9999999999L, 9999999999L));
+        when(authClient.issueScopeToken(anyString(), anyString(), anyList(), anyBoolean(), anyList()))
+                .thenReturn(new ScopeTokenResponse("tok-ondemand-1", "sr-od-1", 1L, 9999999999L, 9999999999L));
+        when(analyticsClient.getSnapshot(eq("tok-ondemand-1"), eq("ds-123")))
+                .thenReturn(new DataSnapshotView(
+                        "ds-123", "ds:电商:demo", List.of("P0001"), List.of(),
+                        LocalDate.of(2026, 11, 15), LocalDate.of(2026, 11, 16),
+                        "l6-metric-contract-v3", "metric-policy-v1", "sdv-123", "rv-123",
+                        "dig-123", "sh-123", Map.of("T", 30), List.of(), List.of(), List.of(),
+                        "2026-12-06T10:00:00", "2027-01-12T10:00:00"));
         when(analyticsClient.acquireLeaseConfirmed(eq("tok-ondemand-1"), eq("ds-123"), anyString(), anyLong(), anyLong()))
                 .thenReturn(new SnapshotLeaseResponse("ds-123", "v1", "ACTIVE",
                         LocalDateTime.now().plusDays(37).toString()));
@@ -124,7 +133,15 @@ class ReportServiceSmokeAndLeaseTest {
                 List.of("物流配送偏慢"),
                 List.of(),
                 List.of("优化配送SLA"),
-                List.of("PASS")
+                List.of("PASS"),
+                "snap-ai-1",
+                "sdv-123",
+                "rv-123",
+                "l6-metric-contract-v3",
+                LocalDate.of(2026, 11, 15),
+                LocalDate.of(2026, 11, 15),
+                List.of(),
+                Boolean.TRUE
         );
 
         mockMvc.perform(post("/internal/v1/reports/on-demand")
@@ -143,6 +160,81 @@ class ReportServiceSmokeAndLeaseTest {
                 .andExpect(jsonPath("$.data.created").value(false));
 
         assertThat(outboxRepository.findAll()).isNotEmpty();
+    }
+
+    @Test
+    void onDemandEnforcesSnapshotDigestScopeAndPublishesIdempotentlyAfterRecovery() throws Exception {
+        long outboxBefore = outboxRepository.count();
+        when(authClient.issueScopeToken(anyString(), anyString(), anyList(), anyBoolean(), anyList()))
+                .thenReturn(new ScopeTokenResponse("tok-enforce", "sr-enf", 1L, 9999999999L, 9999999999L));
+
+        // 1) 缺少 ds-* 快照 ID -> 拒绝，0 Outbox
+        OnDemandReportRequest missingSnap = new OnDemandReportRequest(
+                "idem-missing-snap", "sess-e", "req-e1", "analyst", "DAILY", LocalDate.of(2026, 11, 15),
+                "ds:电商:demo|sku:P0001", "ds:电商:demo", "P0001", null, "dig-x",
+                "标题", "事实", "结论", Map.of("T", 30), List.of(), List.of(), List.of(), List.of(), List.of());
+        mockMvc.perform(post("/internal/v1/reports/on-demand")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(missingSnap)))
+                .andExpect(status().is4xxClientError());
+        assertThat(outboxRepository.count()).isEqualTo(outboxBefore);
+
+        // 2) 摘要不一致 -> 409 拒绝，0 Outbox
+        when(analyticsClient.getSnapshot(eq("tok-enforce"), eq("ds-enf-1")))
+                .thenReturn(new DataSnapshotView(
+                        "ds-enf-1", "ds:电商:demo", List.of("P0001"), List.of(),
+                        LocalDate.of(2026, 11, 15), LocalDate.of(2026, 11, 16),
+                        "l6-metric-contract-v3", "metric-policy-v1", "sdv-enf-1", "rv-enf-1",
+                        "dig-real", "sh-enf", Map.of("T", 30), List.of(), List.of(), List.of(),
+                        "2026-12-06T10:00:00", "2027-01-12T10:00:00"));
+        OnDemandReportRequest badDigest = new OnDemandReportRequest(
+                "idem-bad-digest", "sess-e", "req-e2", "analyst", "DAILY", LocalDate.of(2026, 11, 15),
+                "ds:电商:demo|sku:P0001", "ds:电商:demo", "P0001", "ds-enf-1", "dig-forged",
+                "标题", "事实", "结论", Map.of("T", 30), List.of(), List.of(), List.of(), List.of(), List.of(),
+                "snap-ai-2", "sdv-enf-1", "rv-enf-1", "l6-metric-contract-v3",
+                LocalDate.of(2026, 11, 15), LocalDate.of(2026, 11, 15), List.of(), Boolean.TRUE);
+        mockMvc.perform(post("/internal/v1/reports/on-demand")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(badDigest)))
+                .andExpect(status().is4xxClientError());
+        assertThat(outboxRepository.count()).isEqualTo(outboxBefore);
+
+        // 3) 首次租约确认超时失败 -> 0 PUBLISHED、0 Outbox；同键恢复重试 -> 仅 1 个 PUBLISHED + 1 个 Outbox
+        when(analyticsClient.getSnapshot(eq("tok-enforce"), eq("ds-rec-1")))
+                .thenReturn(new DataSnapshotView(
+                        "ds-rec-1", "ds:电商:demo", List.of("P0001"), List.of(),
+                        LocalDate.of(2026, 11, 15), LocalDate.of(2026, 11, 16),
+                        "l6-metric-contract-v3", "metric-policy-v1", "sdv-rec-1", "rv-rec-1",
+                        "dig-rec-1", "sh-rec", Map.of("T", 30), List.of(), List.of(), List.of(),
+                        "2026-12-06T10:00:00", "2027-01-12T10:00:00"));
+        when(analyticsClient.acquireLeaseConfirmed(eq("tok-enforce"), eq("ds-rec-1"), anyString(), anyLong(), anyLong()))
+                .thenThrow(new SnapshotLeaseUnavailableException("ds-rec-1", "v-rec", "租约超时"))
+                .thenReturn(new SnapshotLeaseResponse("ds-rec-1", "v-rec", "ACTIVE",
+                        LocalDateTime.now().plusDays(37).toString()));
+
+        OnDemandReportRequest recoverReq = new OnDemandReportRequest(
+                "idem-recover-20261206", "sess-rec", "req-rec", "analyst", "DAILY", LocalDate.of(2026, 11, 15),
+                "ds:电商:demo|sku:P0001", "ds:电商:demo", "P0001", "ds-rec-1", "dig-rec-1",
+                "恢复标题", "事实", "结论", Map.of("T", 30), List.of(), List.of(), List.of(), List.of(), List.of(),
+                "snap-ai-rec", "sdv-rec-1", "rv-rec-1", "l6-metric-contract-v3",
+                LocalDate.of(2026, 11, 15), LocalDate.of(2026, 11, 15), List.of(), Boolean.TRUE);
+        mockMvc.perform(post("/internal/v1/reports/on-demand")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(recoverReq)))
+                .andExpect(status().is5xxServerError());
+        assertThat(outboxRepository.count()).isEqualTo(outboxBefore);
+
+        mockMvc.perform(post("/internal/v1/reports/on-demand")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(recoverReq)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.created").value(true));
+        mockMvc.perform(post("/internal/v1/reports/on-demand")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(recoverReq)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.created").value(false));
+        assertThat(outboxRepository.count()).isEqualTo(outboxBefore + 1);
     }
 
     @Test

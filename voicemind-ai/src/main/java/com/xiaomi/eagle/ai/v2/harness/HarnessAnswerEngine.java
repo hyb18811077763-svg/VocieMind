@@ -13,6 +13,9 @@ import com.xiaomi.eagle.ai.v2.spring.LegacyAiAnswerEngine;
 import com.xiaomi.eagle.ai.v2.spring.V2L6Toolbox;
 import com.xiaomi.eagle.ai.v2.spring.V2ReActAnswerEngine;
 import com.xiaomi.eagle.ai.v2.spring.V2ToolSession;
+import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsReadinessRequest;
+import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsReadinessResponse;
+import com.xiaomi.eagle.contract.api.ProductContractDtos.ScopeTokenResponse;
 import com.xiaomi.eagle.contract.api.ReportContractDtos;
 import com.xiaomi.eagle.metrics.MetricPolicy;
 import com.xiaomi.eagle.metrics.MetricService;
@@ -29,6 +32,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -69,10 +73,13 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
     private final V2ReActAnswerEngine fallbackV2Engine;
     private final AnalysisSnapshotStore snapshotStore;
     private final OnDemandReportPort onDemandReportPort;
+    private final RemoteAnalyticsPort remoteAnalyticsPort;
     private final ObjectMapper objectMapper;
     private final long analysisTimeoutMs;
     private final boolean harnessEnabled;
     private final boolean onDemandReportEnabled;
+    private final boolean snapshotReuseEnabled;
+    private final int harnessCanaryPercent;
 
     public HarnessAnswerEngine(MigratedChatAgent agent,
                                MetricService metricService,
@@ -87,7 +94,26 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
                                long analysisTimeoutMs,
                                boolean harnessEnabled) {
         this(agent, metricService, metricPolicy, evidenceService, conditionalGate, legacyEngine, fallbackV2Engine,
-                snapshotStore, onDemandReportPort, objectMapper, analysisTimeoutMs, harnessEnabled, true);
+                snapshotStore, onDemandReportPort, null, objectMapper, analysisTimeoutMs,
+                harnessEnabled, true, true, 100);
+    }
+
+    public HarnessAnswerEngine(MigratedChatAgent agent,
+                               MetricService metricService,
+                               MetricPolicy metricPolicy,
+                               EvidenceService evidenceService,
+                               ConditionalTriggerGate conditionalGate,
+                               LegacyAiAnswerEngine legacyEngine,
+                               V2ReActAnswerEngine fallbackV2Engine,
+                               AnalysisSnapshotStore snapshotStore,
+                               OnDemandReportPort onDemandReportPort,
+                               ObjectMapper objectMapper,
+                               long analysisTimeoutMs,
+                               boolean harnessEnabled,
+                               boolean onDemandReportEnabled) {
+        this(agent, metricService, metricPolicy, evidenceService, conditionalGate, legacyEngine, fallbackV2Engine,
+                snapshotStore, onDemandReportPort, null, objectMapper, analysisTimeoutMs,
+                harnessEnabled, onDemandReportEnabled, true, 100);
     }
 
     @Autowired
@@ -100,10 +126,13 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
                                V2ReActAnswerEngine fallbackV2Engine,
                                AnalysisSnapshotStore snapshotStore,
                                @Autowired(required = false) OnDemandReportPort onDemandReportPort,
+                               @Autowired(required = false) RemoteAnalyticsPort remoteAnalyticsPort,
                                ObjectMapper objectMapper,
                                @Value("${eagle.ai.migrated-chat.analysis-timeout-ms:16000}") long analysisTimeoutMs,
                                @Value("${eagle.ai.v2.harness-enabled:true}") boolean harnessEnabled,
-                               @Value("${eagle.ai.v2.on-demand-report-enabled:true}") boolean onDemandReportEnabled) {
+                               @Value("${eagle.ai.v2.on-demand-report-enabled:true}") boolean onDemandReportEnabled,
+                               @Value("${eagle.ai.v2.snapshot-reuse-enabled:true}") boolean snapshotReuseEnabled,
+                               @Value("${eagle.ai.v2.harness-canary-percent:100}") int harnessCanaryPercent) {
         this.agent = agent;
         this.metricService = metricService;
         this.metricPolicy = metricPolicy;
@@ -113,17 +142,20 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
         this.fallbackV2Engine = fallbackV2Engine;
         this.snapshotStore = snapshotStore;
         this.onDemandReportPort = onDemandReportPort;
+        this.remoteAnalyticsPort = remoteAnalyticsPort;
         this.objectMapper = objectMapper;
         this.analysisTimeoutMs = Math.max(2000L, analysisTimeoutMs);
         this.harnessEnabled = harnessEnabled;
         this.onDemandReportEnabled = onDemandReportEnabled;
+        this.snapshotReuseEnabled = snapshotReuseEnabled;
+        this.harnessCanaryPercent = Math.max(0, Math.min(100, harnessCanaryPercent));
     }
 
     @Override
     public AiV2Models.EngineAnswer answer(AiV2Models.EngineRequest request,
                                           AiRunContext context,
                                           AiExecutionState state) {
-        if (!harnessEnabled) {
+        if (!harnessEnabled || !inHarnessCanary(request.sessionId())) {
             return fallbackV2Engine.answer(request, context, state);
         }
         AiV2Models.PinnedRoute route = request.pinnedRoute();
@@ -133,13 +165,29 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
         return AiDatasetScope.withDataset(route.datasetKey(), () -> runHarness(request, route, context, state));
     }
 
+    private boolean inHarnessCanary(String sessionId) {
+        if (harnessCanaryPercent >= 100 || sessionId == null || sessionId.isBlank()) {
+            return harnessCanaryPercent > 0;
+        }
+        if (harnessCanaryPercent <= 0) {
+            return false;
+        }
+        int bucket = Math.floorMod(sessionId.hashCode(), 100);
+        return bucket < harnessCanaryPercent;
+    }
+
     private AiV2Models.EngineAnswer runHarness(AiV2Models.EngineRequest request,
                                                AiV2Models.PinnedRoute route,
                                                AiRunContext context,
                                                AiExecutionState state) {
-        boolean reportIntent = RoutePlanPlanner.isReportIntent(request.question());
-        ExecutionBudget budget = new ExecutionBudget(context, 2, 2);
-        RoutePlan plan = RoutePlanPlanner.plan(route, budget, reportIntent);
+        RoutePlan plan = request.routePlan();
+        if (plan == null) {
+            boolean fallbackReportIntent = RoutePlanPlanner.isReportIntent(request.question());
+            ExecutionBudget budget = new ExecutionBudget(context, 2, 2);
+            plan = RoutePlanPlanner.plan(route, budget, fallbackReportIntent);
+        }
+        state.pinRoutePlan(plan);
+        boolean reportIntent = plan.onDemandReportIntent();
 
         V2ToolSession session = new V2ToolSession(route, context, state, objectMapper);
         V2L6Toolbox rawToolbox = new V2L6Toolbox(session, metricService, metricPolicy, evidenceService, conditionalGate);
@@ -196,7 +244,7 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
         boolean invoked = false;
         if (agent != null && agent.ready() && canInvokeModel(context, state) && plan.budget().tryEnterDepth()) {
             try {
-                invoked = invokeSpecialist(role, request.question(), route, g3, rawToolbox, context);
+                invoked = invokeSpecialist(role, request.question(), route, plan, g3, rawToolbox, context, state);
             } finally {
                 plan.budget().exitDepth();
             }
@@ -244,7 +292,7 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
                     groundedQuestion = groundedQuestion + "\n\n[已通过 G3 校验的权威统计与证据汇总，请直接整合并调用 finalize_answer 提交，无需重复查询工具]: "
                             + buildDeterministicSummary(route, state, state.trustedMetrics());
                 }
-                invokeSpecialist(ExpertRole.DATA_AGENT, groundedQuestion, route, g3, rawToolbox, context);
+                invokeSpecialist(ExpertRole.DATA_AGENT, groundedQuestion, route, plan, g3, rawToolbox, context, state);
             } finally {
                 plan.budget().exitDepth();
             }
@@ -280,36 +328,69 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
                     route.endDate());
         }
 
-        Optional<AnalysisSnapshotEntity> cachedSnap = snapshotStore == null
-                ? Optional.empty()
-                : snapshotStore.latestForSession(request.ownerHash(), request.sessionId());
-        boolean sameScope = snapshotStore != null
+        Optional<AnalysisSnapshotEntity> cachedSnap = (snapshotReuseEnabled && snapshotStore != null)
+                ? snapshotStore.latestForSession(request.ownerHash(), request.sessionId())
+                : Optional.empty();
+        String probedDataVersion = (snapshotReuseEnabled && cachedSnap.isPresent())
+                ? probeCurrentDataVersion(route)
+                : null;
+        boolean sameScopeAndVersion = snapshotReuseEnabled
+                && snapshotStore != null
                 && cachedSnap.isPresent()
-                && snapshotStore.isReusable(cachedSnap.get(), route, null);
-        Map<String, Object> prevFindings = (snapshotStore == null || !sameScope || cachedSnap.isEmpty())
+                && probedDataVersion != null
+                && snapshotStore.isReusable(cachedSnap.get(), route, probedDataVersion);
+        Map<String, Object> prevFindings = (snapshotStore == null || !sameScopeAndVersion || cachedSnap.isEmpty())
                 ? Map.of() : snapshotStore.readFindings(cachedSnap.get());
+        String reusedAnalysisSnapId = sameScopeAndVersion ? cachedSnap.get().getId() : null;
 
-        if (sameScope && !prevFindings.isEmpty()) {
+        if (sameScopeAndVersion && !prevFindings.isEmpty()) {
             restoreVerifiedFindings(prevFindings, state);
+            state.setSourceDataVersion(cachedSnap.get().getDataVersion());
+            state.setResultVersion(cachedSnap.get().getResultVersion());
         }
 
-        // B3/B4：若无同范围且 G4 已验收的快照，或缺乏核心指标/证据，通过 G3 增量补查（回到 T2/T3 做少量补查）
-        if (!sameScope || prevFindings.isEmpty() || state.trustedMetrics().isEmpty()) {
+        // B3/B4：无同范围同版本快照或开关关闭时，必须在预算内重查 Analytics（不得回退旧快照）
+        boolean reQueried = !sameScopeAndVersion || prevFindings.isEmpty() || state.trustedMetrics().isEmpty();
+        if (reQueried) {
             g3.invokeDelegate(ExpertRole.DATA_AGENT, "get_trend", () -> rawToolbox.getTrend("day"));
             if (state.usable()) {
                 g3.invokeDelegate(ExpertRole.EVIDENCE_AGENT, "get_negative_reasons",
                         () -> rawToolbox.getNegativeReasons(5));
             }
+            if (state.trustedMetrics().isEmpty()) {
+                return new AiV2Models.EngineAnswer(
+                        AiV2Models.NarrativeDraft.of("底层 Analytics 查询失败或预算不足，无法基于可信指标生成日报，请重试。",
+                                "harness-analytics-failed"),
+                        "harness-analytics-failed",
+                        "FAILED",
+                        Map.of("answerText", "底层 Analytics 查询失败或预算不足，无法基于可信指标生成日报，请重试。", "status", "FAILED"),
+                        Set.of(),
+                        List.of(),
+                        Map.of(),
+                        List.of(),
+                        Set.of(),
+                        List.of(),
+                        List.of("ANALYTICS_QUERY_FAILED"),
+                        route.metricContractVersion(),
+                        null,
+                        "ANALYTICS_QUERY_FAILED",
+                        route.startDate(),
+                        route.endDate());
+            }
+            reusedAnalysisSnapId = null;
         } else if (RoutePlanPlanner.needsSupplementalEvidence(state) && state.usable()) {
             g3.invokeDelegate(ExpertRole.EVIDENCE_AGENT, "get_negative_reasons",
                     () -> rawToolbox.getNegativeReasons(5));
+            if (state.sourceDataVersion() != null && !Objects.equals(probedDataVersion, state.sourceDataVersion())) {
+                reusedAnalysisSnapId = null;
+            }
         }
 
-        // B5：Report Skill 组织候选报告结构（暂不直接落库；由外层 AiExecutionKernel G4 通过后再触发 B6 写操作）
-        String dataSnapId = sameScope
-                ? cachedSnap.map(AnalysisSnapshotEntity::getDataSnapshotId)
-                .orElse(cachedSnap.map(AnalysisSnapshotEntity::getId).orElse(null))
-                : null;
+        // B5：Report Skill 组织候选报告结构（暂不直接落库；由外层 AiExecutionKernel G4 通过后再冻结 Analytics 快照与写操作）
+        String effectiveDataVersion = state.sourceDataVersion() != null ? state.sourceDataVersion() : probedDataVersion;
+        String effectiveResultVersion = state.resultVersion() != null
+                ? state.resultVersion()
+                : (state.primaryComputation() == null ? null : state.primaryComputation().snapshot().resultVersion());
         ReportContractDtos.OnDemandReportRequest candidateReq = ReportSkillComposer.compose(
                 "ondemand:" + request.sessionId() + ":" + request.requestId(),
                 request.sessionId(),
@@ -317,9 +398,13 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
                 request.ownerHash(),
                 route,
                 state,
-                sameScope ? prevFindings : Map.of(),
-                dataSnapId,
-                null);
+                sameScopeAndVersion && reusedAnalysisSnapId != null ? prevFindings : Map.of(),
+                reusedAnalysisSnapId,
+                null,
+                null,
+                effectiveDataVersion,
+                effectiveResultVersion,
+                route.metricContractVersion());
 
         if (state.trustedMetrics().isEmpty() && candidateReq.metrics() != null && !candidateReq.metrics().isEmpty()) {
             state.putTrustedMetrics(candidateReq.metrics());
@@ -373,12 +458,45 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
         }
     }
 
+    private String probeCurrentDataVersion(AiV2Models.PinnedRoute route) {
+        if (remoteAnalyticsPort == null || route == null || !route.pinnedContext()) {
+            return null;
+        }
+        try {
+            List<String> platforms = route.intent() == null ? List.of() : route.intent().platforms();
+            ScopeTokenResponse tokenResp = remoteAnalyticsPort.issueScopeToken(
+                    "ai-harness", route.datasetKey(), route.skus(), route.skus().isEmpty(), platforms);
+            if (tokenResp == null || tokenResp.scopeToken() == null || tokenResp.scopeToken().isBlank()) {
+                return null;
+            }
+            java.time.LocalDate toEx = route.endDate() == null
+                    ? java.time.LocalDate.now().plusDays(1) : route.endDate().plusDays(1);
+            AnalyticsReadinessResponse ready = remoteAnalyticsPort.readiness(tokenResp.scopeToken(),
+                    new AnalyticsReadinessRequest(
+                            route.datasetKey(),
+                            route.skus(),
+                            route.startDate(),
+                            toEx,
+                            AnalysisSnapshotStore.buildScopeKey(route),
+                            platforms));
+            if (ready == null || !ready.ready() || ready.dataVersion() == null || ready.dataVersion().isBlank()) {
+                return null;
+            }
+            return ready.dataVersion().trim();
+        } catch (RuntimeException ex) {
+            log.warn("probeCurrentDataVersion failed dataset={} msg={}", route.datasetKey(), ex.getMessage());
+            return null;
+        }
+    }
+
     private boolean invokeSpecialist(ExpertRole role,
                                      String question,
                                      AiV2Models.PinnedRoute route,
+                                     RoutePlan plan,
                                      G3ToolSecurityMiddleware g3,
                                      V2L6Toolbox rawToolbox,
-                                     AiRunContext context) {
+                                     AiRunContext context,
+                                     AiExecutionState state) {
         Toolkit toolkit = new Toolkit();
         String template;
         switch (role) {
@@ -400,9 +518,10 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
                 .replace("%SKUS%", String.valueOf(route.skus()))
                 .replace("%FROM%", String.valueOf(route.startDate()))
                 .replace("%TO%", String.valueOf(route.endDate()));
+        G3AgentScopeMiddleware middleware = new G3AgentScopeMiddleware(plan, role, state);
         try {
             return agent.callAgent("voicemind-" + role.name().toLowerCase(Locale.ROOT),
-                    prompt, question, toolkit, context,
+                    prompt, question, toolkit, middleware, context,
                     Math.min(analysisTimeoutMs, Math.max(1000L, g3.session().state().remainingMillis())));
         } catch (RuntimeException e) {
             log.warn("harness specialist {} failed requestId={} msg={}", role, context.requestId(), e.getMessage());
@@ -451,8 +570,12 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
                                                       Map<String, Object> generatedReport) {
         Map<String, Object> draft = state.finalizedDraft();
         Map<String, Object> metrics = new LinkedHashMap<>(state.trustedMetrics());
-        String resultVersion = state.primaryComputation() == null ? null
-                : state.primaryComputation().snapshot().resultVersion();
+        String resultVersion = state.resultVersion() != null ? state.resultVersion()
+                : (state.primaryComputation() == null ? null
+                : state.primaryComputation().snapshot().resultVersion());
+        String dataVersion = state.sourceDataVersion() != null ? state.sourceDataVersion()
+                : (state.primaryComputation() == null ? null
+                : state.primaryComputation().snapshot().dataVersion());
 
         String text;
         if (generatedReport != null && !generatedReport.isEmpty()) {
@@ -502,6 +625,9 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
         answerBody.put("quotes", state.evidenceRows());
         answerBody.put("charts", state.chartSeries());
         answerBody.put("resultVersion", resultVersion);
+        if (dataVersion != null) {
+            answerBody.put("dataVersion", dataVersion);
+        }
         if (generatedReport != null && !generatedReport.isEmpty()) {
             answerBody.put("generatedReport", generatedReport);
         }

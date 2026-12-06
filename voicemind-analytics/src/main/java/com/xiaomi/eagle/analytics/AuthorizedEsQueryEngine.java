@@ -228,14 +228,17 @@ public class AuthorizedEsQueryEngine {
         ObjectNode body = mapper.createObjectNode();
         body.put("size", 0);
         body.put("track_total_hits", true);
-        body.set("query", buildBaseBoolQuery(req.datasetKey(), effectiveSkus, List.of(), from, to));
+        body.set("query", buildBaseBoolQuery(req.datasetKey(), effectiveSkus, req.platforms(), from, to));
         body.putObject("aggs").putObject("max_doc_ver").putObject("max").put("field", "docVersion");
         try {
             JsonNode resp = esClient.search(idx.existingIndices, body);
             long count = resp.path("hits").path("total").path("value").asLong(0L);
-            long maxDocVer = resp.path("aggregations").path("max_doc_ver").path("value").asLong(0L);
-            String dataVersion = sha256Short(req.datasetKey() + "|" + effectiveSkus + "|" + from + "|" + to
-                    + "|" + count + "|" + maxDocVer);
+            JsonNode aggs = resp.path("aggregations");
+            long maxDocVer = aggs.has("max_doc_ver")
+                    ? aggs.path("max_doc_ver").path("value").asLong(0L)
+                    : aggs.path("maxDocVersion").path("value").asLong(0L);
+            String dataVersion = computeSourceDataVersion(
+                    req.datasetKey(), effectiveSkus, req.platforms(), from, to, count, maxDocVer);
             return new AnalyticsReadinessResponse(
                     true, null, count == 0 ? "窗口无新增评论（零评论就绪）" : "数据就绪",
                     count == 0L, dataVersion, req.datasetKey(), req.scopeKey(), from, to,
@@ -301,9 +304,10 @@ public class AuthorizedEsQueryEngine {
             double sentimentCoverage = total > 0 ? round4((double) confirmed / total) : 0d;
             double tagCoverage = negative > 0 ? round4((double) kNeg / negative) : (tagged > 0 ? 1d : 0d);
 
-            String resultVersion = sha256Short(datasetKey + "|" + skus + "|" + from + "|" + to
-                    + "|" + total + "|" + confirmed + "|" + negative + "|" + maxDocVer);
-            String dataVersion = "dv-" + maxDocVer + "-" + total;
+            String resultVersion = sha256Short(datasetKey + "|" + normalizeStrings(skus) + "|"
+                    + normalizeStrings(platforms) + "|" + from + "|" + to + "|"
+                    + METRIC_CONTRACT_VERSION + "|" + total + "|" + confirmed + "|" + negative + "|" + maxDocVer);
+            String dataVersion = computeSourceDataVersion(datasetKey, skus, platforms, from, to, total, maxDocVer);
 
             Map<String, MetricValueView> metrics = computeMetrics(
                     status, total, confirmed, negative, kNeg, tagSpecified, tagHits, sb, reasons);
@@ -686,6 +690,31 @@ public class AuthorizedEsQueryEngine {
 
     private static double round4(double val) {
         return Math.round(val * 10000d) / 10000d;
+    }
+
+    public static String computeSourceDataVersion(String datasetKey,
+                                                  List<String> skus,
+                                                  List<String> platforms,
+                                                  LocalDate from,
+                                                  LocalDate to,
+                                                  long count,
+                                                  long maxDocVer) {
+        List<String> normSkus = normalizeStrings(skus);
+        List<String> normPlatforms = normalizeStrings(platforms);
+        return "sdv-" + sha256Short(datasetKey + "|" + normSkus + "|" + normPlatforms
+                + "|" + from + "|" + to + "|" + METRIC_CONTRACT_VERSION + "|" + count + "|" + maxDocVer);
+    }
+
+    private static List<String> normalizeStrings(List<String> items) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        return items.stream()
+                .filter(item -> item != null && !item.isBlank())
+                .map(String::trim)
+                .distinct()
+                .sorted()
+                .toList();
     }
 
     private static String sha256Short(String input) {
