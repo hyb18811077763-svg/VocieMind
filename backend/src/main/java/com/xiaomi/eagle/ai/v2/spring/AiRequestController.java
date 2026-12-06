@@ -9,6 +9,7 @@ import com.xiaomi.eagle.config.AiVisitorFilter;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -39,6 +40,8 @@ import java.util.Map;
  */
 @Tag(name = "08-AI 问答 V2", description = "运行协议：收单 / 订阅 / 状态 / 取消")
 @RestController
+// 微服务部署由独立 AI 接管，旧单体入口只在单体运行场景装配。
+@ConditionalOnProperty(name = "eagle.ai.v2.local-request-api-enabled", havingValue = "true", matchIfMissing = true)
 @RequestMapping("/api/ai/requests")
 public class AiRequestController {
 

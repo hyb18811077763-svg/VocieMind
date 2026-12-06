@@ -175,16 +175,8 @@ public class AiV2Configuration {
 
     @Bean
     @Primary
-    public AiAnswerEngine aiV2AnswerEngine(
-            com.xiaomi.eagle.ai.v2.harness.HarnessAnswerEngine harnessEngine,
-            V2ReActAnswerEngine v2Engine,
-            LegacyAiAnswerEngine legacyEngine,
-            @Value("${eagle.ai.v2.native-engine:true}") boolean nativeEngine,
-            @Value("${eagle.ai.v2.harness-enabled:true}") boolean harnessEnabled) {
-        if (!nativeEngine) {
-            return legacyEngine;
-        }
-        return harnessEnabled ? harnessEngine : v2Engine;
+    public AiAnswerEngine aiV2AnswerEngine(com.xiaomi.eagle.ai.v2.harness.HarnessAnswerEngine harnessEngine) {
+        return harnessEngine;
     }
 
     @Bean
@@ -204,19 +196,15 @@ public class AiV2Configuration {
                                         RouteScopeGate routeGate, AnswerGate answerGate,
                                         AiRouteDraftStore drafts, AiConfigPinner pinner,
                                         AiActiveRunRegistry registry,
-                                        V2RouterAgent legacyRouter,
+                                        com.xiaomi.eagle.ai.v2.harness.HarnessRouteDraftAgent harnessRouter,
                                         AiNarrativeCorrector corrector,
                                         ObjectProvider<com.xiaomi.eagle.ai.v2.harness.AnalysisSnapshotStore> snapshotStoreProvider,
                                         ObjectProvider<com.xiaomi.eagle.ai.v2.harness.OnDemandReportPort> onDemandReportPortProvider,
                                         ObjectProvider<com.xiaomi.eagle.ai.v2.harness.RemoteAnalyticsPort> remoteAnalyticsPortProvider,
                                         @Value("${eagle.ai.v2.router-enabled:true}") boolean routerEnabled,
-                                        @Value("${eagle.ai.v2.harness-router-enabled:true}") boolean harnessRouterEnabled,
                                         @Value("${eagle.ai.v2.draft-ttl-minutes:15}") long draftTtlMinutes,
                                         @Value("${eagle.ai.v2.max-clarification-rounds:3}") int maxClarifyRounds) {
-        AiV2Router activeRouter = !routerEnabled ? null
-                : (harnessRouterEnabled
-                ? new com.xiaomi.eagle.ai.v2.harness.HarnessRouteDraftAgent(legacyRouter)
-                : legacyRouter);
+        AiV2Router activeRouter = routerEnabled ? harnessRouter : null;
         AiExecutionKernel kernel = new AiExecutionKernel(store, journal, sink, engine, facts, routeGate, answerGate, drafts,
                 pinner, registry, Instant::now, Duration.ofMinutes(Math.max(1, draftTtlMinutes)), 1,
                 activeRouter, corrector, maxClarifyRounds);

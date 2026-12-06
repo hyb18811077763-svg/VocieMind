@@ -12,7 +12,6 @@ for f in idea-local.env ai.env baidu-nlp.env oss.env; do
   fi
 done
 
-"$ROOT_DIR/scripts/stop-microservices.sh" >/dev/null 2>&1 || true
 
 export SPRING_PROFILES_ACTIVE=mysql
 export SPRING_JPA_HIBERNATE_DDL_AUTO=validate
@@ -73,6 +72,33 @@ ANALYTICS_JAR="$ROOT_DIR/voicemind-analytics/target/voicemind-analytics-2.1.0.ja
 REPORT_JAR="$ROOT_DIR/voicemind-report/target/voicemind-report-2.1.0.jar"
 AI_JAR="$ROOT_DIR/voicemind-ai/target/voicemind-ai-2.1.0.jar"
 GATEWAY_JAR="$ROOT_DIR/voicemind-gateway/target/voicemind-gateway-2.1.0.jar"
+NOTIFICATION_JAR="$ROOT_DIR/voicemind-notification/target/voicemind-notification-2.1.0.jar"
+SPARK_EXECUTOR_JAR="$ROOT_DIR/voicemind-spark-executor/target/voicemind-spark-executor-2.1.0.jar"
+
+# ① 先核对产物和调度中心，检查失败时不停止已有进程。
+for jar in "$BACKEND_JAR" "$ANALYTICS_JAR" "$REPORT_JAR" "$AI_JAR" "$GATEWAY_JAR" "$NOTIFICATION_JAR" "$SPARK_EXECUTOR_JAR"; do
+  if [[ ! -f "$jar" ]]; then
+    echo "Missing build artifact: $jar" >&2
+    exit 1
+  fi
+done
+export VOICEMIND_XXLJOB_ADMIN_ADDRESSES="${VOICEMIND_XXLJOB_ADMIN_ADDRESSES:-http://127.0.0.1:18088/xxl-job-admin}"
+IFS=',' read -r -a xxl_admin_urls <<< "$VOICEMIND_XXLJOB_ADMIN_ADDRESSES"
+admin_ready=false
+for admin in "${xxl_admin_urls[@]}"; do
+  if curl -fsS --max-time 5 "${admin%/}/" >/dev/null; then
+    admin_ready=true
+    break
+  fi
+done
+if [[ "$admin_ready" != true ]]; then
+  echo "XXL-JOB Admin is not reachable. Start it before replacing running services." >&2
+  exit 1
+fi
+"$ROOT_DIR/scripts/stop-microservices.sh"
+cd "$ROOT_DIR"
+biz_jdbc_url="jdbc:mysql://$VOICEMIND_MYSQL_HOST:$VOICEMIND_MYSQL_PORT/$VOICEMIND_MYSQL_DB?serverTimezone=Asia/Shanghai&characterEncoding=UTF-8"
+
 
 # 1. backend (8081): Product/Auth/Dashboard/Collect(RabbitMQ) — disable report writers to prevent dual-writer
 EAGLE_REPORT_SCHEDULER_ENABLED=false \
@@ -85,6 +111,8 @@ VOICEMIND_SCOPE_REDIS_ENABLED=true \
 EAGLE_MQ_COLLECT_TRANSPORT=rabbitmq \
 EAGLE_MQ_OFFICIAL_TRANSPORT=rabbitmq \
   start_jar "backend" "$BACKEND_JAR" \
+  --voicemind.xxljob.enabled=true \
+  --eagle.ai.v2.local-request-api-enabled=false \
   --server.port=8081 \
   --server.address=127.0.0.1
 
@@ -99,7 +127,8 @@ EAGLE_REPORT_SCHEDULER_ENABLED=false \
 EAGLE_REPORT_WEEKLY_SCHEDULER_ENABLED="${EAGLE_REPORT_WEEKLY_SCHEDULER_ENABLED:-true}" \
 EAGLE_REPORT_WORKER_ENABLED=true \
 EAGLE_REPORT_OUTBOX_ENABLED=true \
-EAGLE_REPORT_INBOX_CONSUMER_ENABLED=true \
+EAGLE_REPORT_INBOX_CONSUMER_ENABLED=false \
+VOICEMIND_REPORT_XXLJOB_ENABLED=true \
 EAGLE_REPORT_PDF_WORKER_ENABLED=true \
   start_jar "voicemind-report" "$REPORT_JAR" \
   --server.port=8083 \
@@ -111,6 +140,22 @@ VOICEMIND_REDIS_AI_PASSWORD="${VOICEMIND_REDIS_AI_PASSWORD:-voicemind_redis_pass
   start_jar "voicemind-ai" "$AI_JAR" \
   --server.port=8084 \
   --server.address=127.0.0.1
+
+# ② 独立通知进程继承 Inbox 现有表，由它独占消息消费和读写。
+VOICEMIND_NOTIFICATION_DB_URL="${VOICEMIND_NOTIFICATION_DB_URL:-$biz_jdbc_url}" \
+VOICEMIND_NOTIFICATION_DB_USER="${VOICEMIND_NOTIFICATION_DB_USER:-$VOICEMIND_MYSQL_USER}" \
+VOICEMIND_NOTIFICATION_DB_PASSWORD="${VOICEMIND_NOTIFICATION_DB_PASSWORD:-$VOICEMIND_MYSQL_PASSWORD}" \
+VOICEMIND_NOTIFICATION_DB_DRIVER=com.mysql.cj.jdbc.Driver \
+VOICEMIND_NOTIFICATION_TRUST_GATEWAY=true \
+  start_jar "voicemind-notification" "$NOTIFICATION_JAR" --server.address=127.0.0.1
+
+# ③ Spark 执行器独立运行，持久化作业执行记录。
+VOICEMIND_SPARK_XXLJOB_ENABLED=true \
+VOICEMIND_SPARK_DB_URL="${VOICEMIND_SPARK_DB_URL:-$biz_jdbc_url}" \
+VOICEMIND_SPARK_DB_USER="${VOICEMIND_SPARK_DB_USER:-$VOICEMIND_MYSQL_USER}" \
+VOICEMIND_SPARK_DB_PASSWORD="${VOICEMIND_SPARK_DB_PASSWORD:-$VOICEMIND_MYSQL_PASSWORD}" \
+VOICEMIND_SPARK_DB_DRIVER=com.mysql.cj.jdbc.Driver \
+  start_jar "voicemind-spark-executor" "$SPARK_EXECUTOR_JAR" --server.address=127.0.0.1
 
 # 5. voicemind-gateway (8080)
 SPRING_PROFILES_ACTIVE=default \
@@ -124,4 +169,7 @@ wait_http "voicemind-report" "http://127.0.0.1:8083/api/reports/health"
 wait_http "voicemind-ai" "http://127.0.0.1:8084/api/ai/health"
 wait_http "voicemind-gateway" "http://127.0.0.1:8080/api/analytics/health"
 
-echo "All 5 VoiceMind V2.1 microservices are UP behind Gateway http://127.0.0.1:8080/"
+wait_http "voicemind-notification" "http://127.0.0.1:8080/api/notifications/health"
+wait_http "voicemind-spark-executor" "http://127.0.0.1:8086/api/spark-executor/health"
+
+echo "All 7 VoiceMind V2.1 microservices are UP behind Gateway http://127.0.0.1:8080/"

@@ -28,6 +28,7 @@ import com.xiaomi.eagle.ai.v2.InMemoryAiEventJournal;
 import com.xiaomi.eagle.ai.v2.InMemoryAiRouteDraftStore;
 import com.xiaomi.eagle.ai.v2.RouteScopeGate;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -173,6 +174,7 @@ public class AiV2Configuration {
                 routerEnabled ? router : null, corrector, maxClarifyRounds);
     }
 
+    @ConditionalOnProperty(name = "eagle.ai.v2.local-request-api-enabled", havingValue = "true", matchIfMissing = true)
     @Bean(name = "aiV2Executor", destroyMethod = "shutdown")
     public ThreadPoolTaskExecutor aiV2Executor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
@@ -188,6 +190,7 @@ public class AiV2Configuration {
     }
 
     @Bean
+    @ConditionalOnProperty(name = "eagle.ai.v2.local-request-api-enabled", havingValue = "true", matchIfMissing = true)
     public AiRequestExecutor aiV2RequestExecutor(AiRequestStore store, AiExecutionKernel kernel,
                                                  AiEventJournal journal, AiSessionGate sessionGate,
                                                  @org.springframework.beans.factory.annotation.Qualifier("aiV2Executor")
@@ -196,6 +199,7 @@ public class AiV2Configuration {
     }
 
     @Bean
+    @ConditionalOnProperty(name = "eagle.ai.v2.local-request-api-enabled", havingValue = "true", matchIfMissing = true)
     public ApplicationRunner aiV2Bootstrap(AiRequestService service, AiRequestExecutor executor) {
         return args -> {
             service.setDispatcher(executor::submit);

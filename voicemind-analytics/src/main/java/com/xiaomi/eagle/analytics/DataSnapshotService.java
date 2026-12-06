@@ -44,13 +44,15 @@ public class DataSnapshotService {
     @Transactional
     public DataSnapshotView createSnapshot(DataSnapshotCreateRequest req) {
         try {
+            // ① 归一化商品与平台集合：空 skus 代表数据集全盘范围，空 platforms 代表全平台不过滤；多值去重排序保证稳定哈希。
             LocalDateTime now = LocalDateTime.now();
             int ttlHours = req.ttlHours() == null || req.ttlHours() <= 0 ? 72 : req.ttlHours();
-            List<String> skus = req.skus() == null ? List.of() : List.copyOf(req.skus());
-            List<String> platforms = req.platforms() == null ? List.of() : List.copyOf(req.platforms());
+            List<String> skus = AuthorizedEsQueryEngine.normalizeScopeList(req.skus());
+            List<String> platforms = AuthorizedEsQueryEngine.normalizeScopeList(req.platforms());
             LocalDate from = req.fromInclusive() != null ? req.fromInclusive() : LocalDate.now().minusDays(7);
             LocalDate to = req.toExclusive() != null ? req.toExclusive() : LocalDate.now();
 
+            // ② 组装不可变指标、趋势、标签与证据载荷，计算 SHA-256 内容摘要供报告发布前对账。
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("metrics", req.metrics() == null ? Map.of() : req.metrics());
             payload.put("trendPoints", req.trendPoints() == null ? List.of() : req.trendPoints());
@@ -59,6 +61,7 @@ public class DataSnapshotService {
             String payloadJson = mapper.writeValueAsString(payload);
             String digest = sha256(payloadJson);
 
+            // ③ 持久化快照实体并写入默认过期时间，后续正式报告发布通过租约延长保留期。
             DataSnapshotEntity entity = new DataSnapshotEntity();
             entity.setSnapshotId("ds-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
             entity.setDatasetKey(req.datasetKey());
@@ -89,15 +92,26 @@ public class DataSnapshotService {
         DataSnapshotEntity entity = snapshotRepository.findById(snapshotId)
                 .orElseThrow(() -> new ScopeAuthException(404, "SNAPSHOT_NOT_FOUND",
                         "DataSnapshot 不存在: " + snapshotId));
-        List<String> snapshotSkus = readStringList(entity.getSkusJson());
+        List<String> snapshotSkus = AuthorizedEsQueryEngine.normalizeScopeList(readStringList(entity.getSkusJson()));
+        List<String> snapshotPlatforms = AuthorizedEsQueryEngine.normalizeScopeList(readStringList(entity.getPlatformsJson()));
         if (scopeRecord != null) {
+            // ① 核对数据集归属，禁止跨租户/跨数据集读取快照。
             if (!entity.getDatasetKey().equals(scopeRecord.datasetKey())) {
                 throw new ScopeAuthException(403, "SNAPSHOT_DATASET_FORBIDDEN", "无权读取该数据集快照");
             }
+            // ② 核对商品覆盖边界：snapshotSkus 为空代表全盘快照，非全盘调用方不可读取；多 SKU 快照必须全部在授权范围内。
             if (!scopeRecord.allSkus()) {
                 if (snapshotSkus.isEmpty() || !scopeRecord.allowsSkus(snapshotSkus)) {
                     throw new ScopeAuthException(403, "SNAPSHOT_SCOPE_EXCEEDED",
                             "当前授权范围窄于快照覆盖商品，拒绝读取 DataSnapshot");
+                }
+            }
+            // ③ 核对平台覆盖边界：调用方受限于指定平台时，禁止读取不限平台（空列表）或超出平台子集的快照。
+            List<String> allowedPlatforms = AuthorizedEsQueryEngine.normalizeScopeList(scopeRecord.platforms());
+            if (!allowedPlatforms.isEmpty()) {
+                if (snapshotPlatforms.isEmpty() || !allowedPlatforms.containsAll(snapshotPlatforms)) {
+                    throw new ScopeAuthException(403, "SNAPSHOT_PLATFORM_EXCEEDED",
+                            "当前授权平台范围窄于快照覆盖平台，拒绝读取 DataSnapshot");
                 }
             }
         }

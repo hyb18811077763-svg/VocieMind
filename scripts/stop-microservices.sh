@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PID_DIR="$ROOT_DIR/logs/microservices"
 
-for svc in voicemind-gateway voicemind-ai voicemind-report voicemind-analytics backend; do
+for svc in voicemind-gateway voicemind-spark-executor voicemind-notification voicemind-ai voicemind-report voicemind-analytics backend; do
   pid_file="$PID_DIR/$svc.pid"
   if [[ -f "$pid_file" ]]; then
     pid="$(cat "$pid_file")"

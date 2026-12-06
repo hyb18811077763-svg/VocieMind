@@ -177,9 +177,14 @@ class AnalyticsSecurityAndSnapshotTest {
     }
 
     private String issueScopeToken(String user, String datasetKey, List<String> skus, long authVersion) {
+        return issueScopeToken(user, datasetKey, skus, false, List.of(), authVersion);
+    }
+
+    private String issueScopeToken(String user, String datasetKey, List<String> skus,
+                                   boolean allSkus, List<String> platforms, long authVersion) {
         long now = Instant.now().getEpochSecond();
-        String ref = "sr-" + user + "-" + authVersion + "-" + Math.abs(skus.hashCode());
-        ScopeRefRecord rec = new ScopeRefRecord(ref, user, datasetKey, skus, false, List.of(),
+        String ref = "sr-" + user + "-" + authVersion + "-" + Math.abs((skus + "|" + allSkus + "|" + platforms).hashCode());
+        ScopeRefRecord rec = new ScopeRefRecord(ref, user, datasetKey, skus, allSkus, platforms,
                 authVersion, now, now + 600, "v1");
         REDIS_KV.put(RedisScopeRefStore.KEY_AUTH_VERSION_PREFIX + user, String.valueOf(authVersion));
         writerStore.saveRecord(rec, Duration.ofMinutes(10));
@@ -392,5 +397,172 @@ class AnalyticsSecurityAndSnapshotTest {
         assertThat(cleaned).isEqualTo(1);
         assertThat(snapshotRepository.findById(unleasedSnapId)).isEmpty();
         assertThat(snapshotRepository.findById(leasedSnapId)).isPresent();
+    }
+
+    @Test
+    void inPlaceContentMutationAdvancesDataVersionEvenWhenCountAndMaxDocVersionUnchanged() throws Exception {
+        String token = issueScopeToken("alice", "ds:demo", List.of("P0001"), 1L);
+        JsonNode beforeMutation = mapper.readTree("""
+                {
+                  "_shards": {"total": 1, "successful": 1, "failed": 0},
+                  "timed_out": false,
+                  "hits": {"total": {"value": 30}},
+                  "aggregations": {
+                    "confirmed": {"doc_count": 30},
+                    "negative": {"doc_count": 6},
+                    "kNeg": {"doc_count": 5},
+                    "tagged": {"doc_count": 20},
+                    "maxDocVersion": {"value": 1795777185181000},
+                    "sumDocVersion": {"value": 53873315555400000},
+                    "maxSeqNo": {"value": 120},
+                    "sumSeqNo": {"value": 1830},
+                    "sentiment": {"buckets": [{"key": 1, "doc_count": 18}, {"key": 0, "doc_count": 6}, {"key": -1, "doc_count": 6}]},
+                    "byDay": {"buckets": []},
+                    "tags": {"leaf": {"byId": {"buckets": []}}},
+                    "bySku": {"buckets": [{"key": "P0001", "doc_count": 30, "confirmed": {"doc_count": 30}, "negative": {"doc_count": 6}}]}
+                  }
+                }
+                """);
+        // 原位重跑/回填：文档数仍是 30、最大 docVersion 仍是 1795777185181000，但某条历史文档内容与情感被原位修正，ES _seq_no 推进
+        JsonNode afterInPlaceMutation = mapper.readTree("""
+                {
+                  "_shards": {"total": 1, "successful": 1, "failed": 0},
+                  "timed_out": false,
+                  "hits": {"total": {"value": 30}},
+                  "aggregations": {
+                    "confirmed": {"doc_count": 30},
+                    "negative": {"doc_count": 7},
+                    "kNeg": {"doc_count": 6},
+                    "tagged": {"doc_count": 20},
+                    "maxDocVersion": {"value": 1795777185181000},
+                    "sumDocVersion": {"value": 53873315555400000},
+                    "maxSeqNo": {"value": 121},
+                    "sumSeqNo": {"value": 1895},
+                    "sentiment": {"buckets": [{"key": 1, "doc_count": 17}, {"key": 0, "doc_count": 6}, {"key": -1, "doc_count": 7}]},
+                    "byDay": {"buckets": []},
+                    "tags": {"leaf": {"byId": {"buckets": []}}},
+                    "bySku": {"buckets": [{"key": "P0001", "doc_count": 30, "confirmed": {"doc_count": 30}, "negative": {"doc_count": 7}}]}
+                  }
+                }
+                """);
+
+        AnalyticsQueryRequest qReq = new AnalyticsQueryRequest(
+                "req-inplace-1", "ds:demo", List.of("P0001"), List.of(),
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 8),
+                "day", List.of("T", "C", "N", "N/C"), List.of(),
+                false, false, false, "INTERACTIVE");
+        AnalyticsReadinessRequest rReq = new AnalyticsReadinessRequest(
+                "ds:demo", List.of("P0001"),
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 8),
+                "ds:demo|sku:P0001", List.of());
+
+        when(esClient.search(anyList(), any())).thenReturn(beforeMutation);
+        String dvQueryBefore = mapper.readTree(mockMvc.perform(post("/internal/v1/analytics/query")
+                        .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(qReq)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("dataVersion").asText();
+        String dvReadyBefore = mapper.readTree(mockMvc.perform(post("/internal/v1/analytics/readiness")
+                        .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(rReq)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("dataVersion").asText();
+        assertThat(dvQueryBefore).isEqualTo(dvReadyBefore);
+
+        when(esClient.search(anyList(), any())).thenReturn(afterInPlaceMutation);
+        String dvQueryAfter = mapper.readTree(mockMvc.perform(post("/internal/v1/analytics/query")
+                        .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(qReq)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("dataVersion").asText();
+        String dvReadyAfter = mapper.readTree(mockMvc.perform(post("/internal/v1/analytics/readiness")
+                        .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(rReq)))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString()).path("dataVersion").asText();
+
+        assertThat(dvQueryAfter).isEqualTo(dvReadyAfter);
+        assertThat(dvQueryAfter).isNotEqualTo(dvQueryBefore);
+
+        // ② 别名切到新物理索引，文档数与所有全局统计保持不变。
+        var oldIndex = (com.fasterxml.jackson.databind.node.ObjectNode) afterInPlaceMutation.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) oldIndex.path("aggregations"))
+                .putObject("sourceIndices").putArray("buckets")
+                .addObject().put("key", "reviews-generation-1").put("doc_count", 30);
+        var newIndex = (com.fasterxml.jackson.databind.node.ObjectNode) oldIndex.deepCopy();
+        ((com.fasterxml.jackson.databind.node.ObjectNode) newIndex.at("/aggregations/sourceIndices/buckets/0"))
+                .put("key", "reviews-generation-2");
+        when(esClient.search(anyList(), any())).thenReturn(oldIndex, newIndex, newIndex);
+        String[] cutoverVersions = new String[3];
+        for (int i = 0; i < cutoverVersions.length; i++) {
+            boolean readiness = i == 2;
+            var response = mockMvc.perform(post(readiness ? "/internal/v1/analytics/readiness" : "/internal/v1/analytics/query")
+                            .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(mapper.writeValueAsString(readiness ? rReq : qReq)))
+                    .andExpect(status().isOk()).andReturn();
+            cutoverVersions[i] = mapper.readTree(response.getResponse().getContentAsString()).path("dataVersion").asText();
+        }
+        assertThat(cutoverVersions[1]).isNotEqualTo(cutoverVersions[0]).isEqualTo(cutoverVersions[2]);
+
+    }
+
+    @Test
+    void multiSkuAllProductsAndEmptyPlatformSnapshotContractsAreExplicitAndConsistent() throws Exception {
+        String allScopeToken = issueScopeToken("director", "ds:demo", List.of(), true, List.of(), 1L);
+        String multiSkuToken = issueScopeToken("pm", "ds:demo", List.of("P0001", "P0002"), false, List.of(), 1L);
+        String jdOnlyToken = issueScopeToken("jdOps", "ds:demo", List.of("P0001", "P0002"), false, List.of("京东"), 1L);
+
+        // 1) 多 SKU 乱序写入快照，scopeHash 与归一化 skus 必须完全一致
+        var multiA = snapshotService.createSnapshot(new DataSnapshotCreateRequest(
+                "req-m1", "ds:demo", List.of("P0002", "P0001"), List.of(),
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 8),
+                AuthorizedEsQueryEngine.METRIC_CONTRACT_VERSION, "metric-policy-v1",
+                "sdv-m", "rv-m", "STANDARD", Map.of("T", 50), List.of(), List.of(), List.of(), 72));
+        var multiB = snapshotService.createSnapshot(new DataSnapshotCreateRequest(
+                "req-m2", "ds:demo", List.of("P0001", "P0002", "P0001"), List.of(),
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 8),
+                AuthorizedEsQueryEngine.METRIC_CONTRACT_VERSION, "metric-policy-v1",
+                "sdv-m", "rv-m", "STANDARD", Map.of("T", 50), List.of(), List.of(), List.of(), 72));
+        assertThat(multiA.skus()).containsExactly("P0001", "P0002");
+        assertThat(multiA.platforms()).isEmpty();
+        assertThat(multiA.scopeHash()).isEqualTo(multiB.scopeHash());
+
+        // 2) 全盘快照（skus=[]）：只有 allSkus=true 的全盘 token 可读，多 SKU 子集 token 读全盘快照 -> 403
+        var allProductsSnap = snapshotService.createSnapshot(new DataSnapshotCreateRequest(
+                "req-all", "ds:demo", List.of(), List.of(),
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 8),
+                AuthorizedEsQueryEngine.METRIC_CONTRACT_VERSION, "metric-policy-v1",
+                "sdv-all", "rv-all", "STANDARD", Map.of("T", 120), List.of(), List.of(), List.of(), 72));
+        assertThat(allProductsSnap.scopeHash()).isNotEqualTo(multiA.scopeHash());
+
+        mockMvc.perform(get("/internal/v1/analytics/snapshots/{id}", allProductsSnap.snapshotId())
+                        .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, allScopeToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/internal/v1/analytics/snapshots/{id}", allProductsSnap.snapshotId())
+                        .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, multiSkuToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("SNAPSHOT_SCOPE_EXCEEDED"));
+
+        // 3) 空平台筛选（platforms=[]，表示全平台范围） vs 单平台筛选（platforms=["京东"]）
+        var jdFilteredSnap = snapshotService.createSnapshot(new DataSnapshotCreateRequest(
+                "req-jd", "ds:demo", List.of("P0001", "P0002"), List.of("京东"),
+                LocalDate.of(2026, 11, 1), LocalDate.of(2026, 11, 8),
+                AuthorizedEsQueryEngine.METRIC_CONTRACT_VERSION, "metric-policy-v1",
+                "sdv-jd", "rv-jd", "STANDARD", Map.of("T", 25), List.of(), List.of(), List.of(), 72));
+        assertThat(jdFilteredSnap.scopeHash()).isNotEqualTo(multiA.scopeHash());
+
+        // 仅授权京东平台的调用方可读取京东快照，但读取不限平台的全平台快照（multiA, platforms=[]）必须 403！
+        mockMvc.perform(get("/internal/v1/analytics/snapshots/{id}", jdFilteredSnap.snapshotId())
+                        .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, jdOnlyToken))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/internal/v1/analytics/snapshots/{id}", multiA.snapshotId())
+                        .header(ServiceAuthHeaders.HEADER_SCOPE_TOKEN, jdOnlyToken))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.error").value("SNAPSHOT_PLATFORM_EXCEEDED"));
     }
 }

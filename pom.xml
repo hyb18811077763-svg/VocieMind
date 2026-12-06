@@ -33,6 +33,8 @@
         <module>voicemind-gateway</module>
         <module>voicemind-report</module>
         <module>voicemind-ai</module>
+        <module>voicemind-notification</module>
+        <module>voicemind-spark-executor</module>
     </modules>
 
     <dependencyManagement>

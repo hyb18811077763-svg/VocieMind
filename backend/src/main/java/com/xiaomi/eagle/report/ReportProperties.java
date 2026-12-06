@@ -20,17 +20,11 @@ import java.util.List;
 @ConfigurationProperties(prefix = "eagle.report")
 public class ReportProperties {
 
-    /** 总开关：关闭后提交/定时都拒绝，前端回落旧入口。 */
+    /** 总开关：关闭后提交都拒绝。定时日报已取消，日报仅支持用户按需生成。 */
     private boolean enabled = true;
-
-    /** 定时提交上一完整业务日；演示环境默认关闭。 */
-    private boolean schedulerEnabled = false;
 
     /** 业务日期时区，统一 Asia/Shanghai。 */
     private String zone = "Asia/Shanghai";
-
-    /** 定时提交表达式（Asia/Shanghai）。 */
-    private String dailyCron = "0 0 7 * * *";
 
     /** 工作线程扫描间隔。 */
     private long tickMs = 15_000L;

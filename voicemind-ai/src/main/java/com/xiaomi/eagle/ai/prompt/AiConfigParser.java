@@ -109,11 +109,11 @@ public final class AiConfigParser {
         }
         double temperature = requireDouble(runtime, "temperature", 0.0d, 1.0d);
         int maxOutputTokens = requireInt(runtime, "maxOutputTokens", 128, 4096);
-        long modelBudget = requireLong(runtime, "modelBudgetMs", 2000L, 20000L);
+        long modelBudget = requireLong(runtime, "modelBudgetMs", 2000L, 60000L);
         long requestTimeout = requireLong(runtime, "requestTimeoutMs",
-                modelBudget + 1000L, 25000L);
-        int maxToolCalls = requireInt(runtime, "maxToolCalls", 1, 3);
-        int maxModelCalls = requireInt(runtime, "maxModelCalls", 1, 4);
+                modelBudget + 1000L, 70000L);
+        int maxToolCalls = requireInt(runtime, "maxToolCalls", 1, 12);
+        int maxModelCalls = requireInt(runtime, "maxModelCalls", 1, 16);
         int historyTurns = requireInt(runtime, "historyTurns", 1, 10);
         int historyChars = requireInt(runtime, "historyChars", 2000, 20000);
         return new AiRuntimeSettings(version, provider, agentEnabled, model, temperature,
@@ -132,10 +132,10 @@ public final class AiConfigParser {
                 ALLOWED_MODELS.contains(model) ? model : "deepseek-chat",
                 clamp(temperature, 0.0d, 1.0d),
                 (int) clamp(maxOutputTokens, 128, 4096),
-                (long) clamp(modelBudgetMs, 2000, 20000),
-                (long) clamp(requestTimeoutMs, modelBudgetMs + 1000L, 25000),
-                (int) clamp(maxToolCalls, 1, 3),
-                (int) clamp(maxModelCalls, 1, 4),
+                (long) clamp(modelBudgetMs, 2000, 60000),
+                (long) clamp(requestTimeoutMs, modelBudgetMs + 1000L, 70000),
+                (int) clamp(maxToolCalls, 1, 12),
+                (int) clamp(maxModelCalls, 1, 16),
                 (int) clamp(historyTurns, 1, 10),
                 (int) clamp(historyChars, 2000, 20000));
     }

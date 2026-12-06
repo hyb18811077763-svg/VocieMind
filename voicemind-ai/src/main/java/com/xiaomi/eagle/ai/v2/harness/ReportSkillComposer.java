@@ -95,7 +95,8 @@ public final class ReportSkillComposer {
         String conclusion = factsSentence + (coreIssues.isEmpty() ? "" : " 核心问题聚焦于：" + String.join("、", coreIssues) + "。");
 
         String scopeKey = AnalysisSnapshotStore.buildScopeKey(route);
-        String singleSku = route.skus().size() == 1 ? route.skus().get(0) : null;
+        String singleSku = route.skus().size() == 1 ? route.skus().get(0)
+                : (route.skus().isEmpty() ? null : String.join(",", route.skus()));
         List<String> platforms = route.intent() == null ? List.of() : route.intent().platforms();
 
         return new ReportContractDtos.OnDemandReportRequest(
@@ -108,6 +109,7 @@ public final class ReportSkillComposer {
                 scopeKey,
                 route.datasetKey(),
                 singleSku,
+                route.skus(),
                 dataSnapshotId,
                 dataSnapshotDigest,
                 headline,

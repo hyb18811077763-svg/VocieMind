@@ -552,13 +552,4 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
                 && context.requestRemainingMillis() > 0
                 && context.modelCalls() < context.maxModelCalls();
     }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> decodeMap(String json) {
-        try {
-            return objectMapper.readValue(json, Map.class);
-        } catch (Exception e) {
-            return Map.of("raw", String.valueOf(json));
-        }
-    }
 }

@@ -38,9 +38,7 @@ public class ActionExpertToolbox {
     }
 
     public ReportContractDtos.OnDemandReportResponse executeSave(ReportContractDtos.OnDemandReportRequest request) {
-        if (!g3.routePlan().allowsExpert(ExpertRole.ACTION_AGENT) || !g3.routePlan().writeAuthorized()) {
-            throw new IllegalStateException("ActionAgent 写操作未获 G2/G3 授权");
-        }
-        return reportPort.save(request);
+        // ② 实际调用放在授权回调内，拒绝后无法继续写报告。
+        return g3.commitReport(request.idempotencyKey(), () -> reportPort.save(request));
     }
 }

@@ -3,24 +3,21 @@ package com.xiaomi.eagle.ai.v2.harness;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xiaomi.eagle.ai.AiDatasetScope;
 import com.xiaomi.eagle.ai.agentscope.AiRunContext;
-import com.xiaomi.eagle.ai.migratedchat.MigratedChatAgent;
 import com.xiaomi.eagle.ai.v2.AiAnswerEngine;
 import com.xiaomi.eagle.ai.v2.AiExecutionState;
 import com.xiaomi.eagle.ai.v2.AiV2Models;
 import com.xiaomi.eagle.ai.v2.AnswerGate;
 import com.xiaomi.eagle.ai.v2.ConditionalTriggerGate;
-import com.xiaomi.eagle.ai.v2.spring.LegacyAiAnswerEngine;
 import com.xiaomi.eagle.ai.v2.spring.V2L6Toolbox;
-import com.xiaomi.eagle.ai.v2.spring.V2ReActAnswerEngine;
 import com.xiaomi.eagle.ai.v2.spring.V2ToolSession;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsReadinessRequest;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.AnalyticsReadinessResponse;
 import com.xiaomi.eagle.contract.api.ProductContractDtos.ScopeTokenResponse;
 import com.xiaomi.eagle.contract.api.ReportContractDtos;
+import com.xiaomi.eagle.metrics.MetricContract;
 import com.xiaomi.eagle.metrics.MetricPolicy;
 import com.xiaomi.eagle.metrics.MetricService;
 import com.xiaomi.eagle.query.EvidenceService;
-import io.agentscope.core.tool.Toolkit;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -37,153 +34,106 @@ import java.util.Optional;
 import java.util.Set;
 
 /**
- * VoiceMind V2.1 单主控自主编排引擎（HarnessAgent）：
+ * VoiceMind V2.1 原生 {@code HarnessAgent} 阶段二主控执行引擎：
  * <ul>
- *   <li>T1 极速直查：Java 直接经 G3 调 L6，0 Subagent 模型开销；</li>
- *   <li>T2 单专家：委派单个专业 Subagent（Data / Evidence / Inspection）；</li>
- *   <li>T3 多专家协同：按依赖顺序动态编排 DataAgent → EvidenceAgent/InspectionAgent 共享 {@link ResultRegistry}；</li>
- *   <li>按需日报分支 B1~B6：复用会话已验收 {@link AnalysisSnapshotStore}，缺证补查后经 ActionAgent 保存至 ReportService。</li>
+ *   <li><b>T1_DIRECT</b>：保留 Java 权威直查（经 {@link G3ToolSecurityMiddleware} 直连 Analytics），0 子专家委托；</li>
+ *   <li><b>T2_SINGLE_EXPERT</b>：由原生 {@code HarnessAgent} 通过 {@code agent_spawn} 委派唯一获批专家获取事实，再由主控调用 {@code finalize_answer}；</li>
+ *   <li><b>T3_MULTI_EXPERT</b>：由原生 {@code HarnessAgent} 按依赖顺序组合多个获批专家（如先 {@code data_agent} 再 {@code evidence_agent / inspection_agent}），共享 {@link ResultRegistry} 事实引用后汇总收口；</li>
+ *   <li><b>按需日报</b>：严格校验同范围同口径与最新 {@code dataVersion}，仅生成候选报告载荷交外层 G4 验收，验收通过后才冻结 {@code DataSnapshot} 并经 G3 写库。</li>
  * </ul>
  */
 @Slf4j
 @Component
 public class HarnessAnswerEngine implements AiAnswerEngine {
 
-    private static final String DATA_PROMPT = """
-            你是 VoiceMind 数据分析专家（DataAgent）。冻结范围：数据集=%DATASET%，商品=%SKUS%，时间窗=%FROM%~%TO%。
-            只调用 DataAgent 工具获取指标/趋势/排行/对比，严禁自造数字；完成后调用 finalize_answer 提交结论。
+    private static final String STAGE2_T2_CONTROLLER_PROMPT = """
+            你是 VoiceMind 阶段二原生主控智能体（HarnessAgent，模式=T2_SINGLE_EXPERT，计划版本=v%PLAN_VER%）。
+            已冻结授权范围：数据集=%DATASET%，商品=%SKUS%，时间窗=%FROM%~%TO%，任务=%TASK%。
+            本轮唯一获批专家角色：%ALLOWED_EXPERTS%（仅可调用一次 agent_spawn 委派该专家；若需继续追问，使用 agent_spawn 返回的 agent_key 或与专家 ID 相同的标签调用 agent_send）。
+            严禁传入 timeout_seconds=0，严禁传入 expose_to_user=true，严禁委派未获批专家，严禁虚构任何指标或评论 ID。
+            请先调用 agent_spawn 获取专家返回的权威事实与 _findingId，随后立即调用 finalize_answer 提交完整分析正文与一句话结论。
             """;
 
-    private static final String EVIDENCE_PROMPT = """
-            你是 VoiceMind 评论研究专家（EvidenceAgent）。冻结范围：数据集=%DATASET%，商品=%SKUS%，时间窗=%FROM%~%TO%。
-            只调用 EvidenceAgent 工具提取负面标签与原话证据，严禁自造评论 ID；完成后调用 finalize_answer 提交结论。
+    private static final String STAGE2_T3_CONTROLLER_PROMPT = """
+            你是 VoiceMind 阶段二原生主控智能体（HarnessAgent，模式=T3_MULTI_EXPERT，计划版本=v%PLAN_VER%）。
+            已冻结授权范围：数据集=%DATASET%，商品=%SKUS%，时间窗=%FROM%~%TO%，任务=%TASK%，条件归因=%CONDITIONAL%。
+            本轮获批专家列表：%ALLOWED_EXPERTS%。
+            执行准则：
+            1. 必须使用原生 agent_spawn 同步委派至少两类获批专家协同分析（禁止 timeout_seconds=0，禁止 expose_to_user=true）：
+               - 第一步先委派 data_agent 获取评论总量、差评率、逐日趋势及 MetricPolicy 三态判定；
+               - 第二步：若非条件问句，或条件问句中 MetricPolicy 判定为 TRUE，继续委派 evidence_agent 提取负面标签与真实评论原话（若问题涉及多商品排行/异动筛查，可同时或按序委派 inspection_agent）；若条件问句判定为 FALSE 或 UNDETERMINED，则遵守策略不强查原因。
+            2. 严禁委派未出现在获批列表中的专家，严禁编造数字或评论 ID。
+            3. 汇总各专家登记在 ResultRegistry 的事实后，调用一次 finalize_answer 提交最终答案、结论、真实 evidence_ids 与 condition_claim。
             """;
 
-    private static final String INSPECTION_PROMPT = """
-            你是 VoiceMind 舆情巡检专家（InspectionAgent）。冻结范围：数据集=%DATASET%，商品=%SKUS%，时间窗=%FROM%~%TO%。
-            只调用巡检工具识别高风险 SKU 与异常波动，完成后调用 finalize_answer 提交结论。
+    private static final String STAGE2_REPORT_EVIDENCE_PROMPT = """
+            你是 VoiceMind 阶段二原生主控智能体，正在为按需报告补齐证据。计划版本 v%PLAN_VER%。
+            授权范围：数据集=%DATASET%，商品=%SKUS%，时间=%FROM%~%TO%。
+            仅同步委托 evidence_agent 查找真实评论证据，不保存报告，不更改范围。
+            委托完成后调用 finalize_answer 提交证据引用。获批专家：%ALLOWED_EXPERTS%。
             """;
 
-    private final MigratedChatAgent agent;
+    private final HarnessRuntimeFactory runtimeFactory;
     private final MetricService metricService;
     private final MetricPolicy metricPolicy;
     private final EvidenceService evidenceService;
     private final ConditionalTriggerGate conditionalGate;
-    private final LegacyAiAnswerEngine legacyEngine;
-    private final V2ReActAnswerEngine fallbackV2Engine;
     private final AnalysisSnapshotStore snapshotStore;
     private final OnDemandReportPort onDemandReportPort;
     private final RemoteAnalyticsPort remoteAnalyticsPort;
     private final ObjectMapper objectMapper;
     private final long analysisTimeoutMs;
-    private final boolean harnessEnabled;
     private final boolean onDemandReportEnabled;
     private final boolean snapshotReuseEnabled;
-    private final int harnessCanaryPercent;
-
-    public HarnessAnswerEngine(MigratedChatAgent agent,
-                               MetricService metricService,
-                               MetricPolicy metricPolicy,
-                               EvidenceService evidenceService,
-                               ConditionalTriggerGate conditionalGate,
-                               LegacyAiAnswerEngine legacyEngine,
-                               V2ReActAnswerEngine fallbackV2Engine,
-                               AnalysisSnapshotStore snapshotStore,
-                               OnDemandReportPort onDemandReportPort,
-                               ObjectMapper objectMapper,
-                               long analysisTimeoutMs,
-                               boolean harnessEnabled) {
-        this(agent, metricService, metricPolicy, evidenceService, conditionalGate, legacyEngine, fallbackV2Engine,
-                snapshotStore, onDemandReportPort, null, objectMapper, analysisTimeoutMs,
-                harnessEnabled, true, true, 100);
-    }
-
-    public HarnessAnswerEngine(MigratedChatAgent agent,
-                               MetricService metricService,
-                               MetricPolicy metricPolicy,
-                               EvidenceService evidenceService,
-                               ConditionalTriggerGate conditionalGate,
-                               LegacyAiAnswerEngine legacyEngine,
-                               V2ReActAnswerEngine fallbackV2Engine,
-                               AnalysisSnapshotStore snapshotStore,
-                               OnDemandReportPort onDemandReportPort,
-                               ObjectMapper objectMapper,
-                               long analysisTimeoutMs,
-                               boolean harnessEnabled,
-                               boolean onDemandReportEnabled) {
-        this(agent, metricService, metricPolicy, evidenceService, conditionalGate, legacyEngine, fallbackV2Engine,
-                snapshotStore, onDemandReportPort, null, objectMapper, analysisTimeoutMs,
-                harnessEnabled, onDemandReportEnabled, true, 100);
-    }
 
     @Autowired
-    public HarnessAnswerEngine(MigratedChatAgent agent,
+    public HarnessAnswerEngine(HarnessRuntimeFactory runtimeFactory,
                                MetricService metricService,
                                MetricPolicy metricPolicy,
                                EvidenceService evidenceService,
                                ConditionalTriggerGate conditionalGate,
-                               LegacyAiAnswerEngine legacyEngine,
-                               V2ReActAnswerEngine fallbackV2Engine,
                                AnalysisSnapshotStore snapshotStore,
                                @Autowired(required = false) OnDemandReportPort onDemandReportPort,
                                @Autowired(required = false) RemoteAnalyticsPort remoteAnalyticsPort,
                                ObjectMapper objectMapper,
-                               @Value("${eagle.ai.migrated-chat.analysis-timeout-ms:16000}") long analysisTimeoutMs,
-                               @Value("${eagle.ai.v2.harness-enabled:true}") boolean harnessEnabled,
+                               @Value("${eagle.ai.migrated-chat.analysis-timeout-ms:35000}") long analysisTimeoutMs,
                                @Value("${eagle.ai.v2.on-demand-report-enabled:true}") boolean onDemandReportEnabled,
-                               @Value("${eagle.ai.v2.snapshot-reuse-enabled:true}") boolean snapshotReuseEnabled,
-                               @Value("${eagle.ai.v2.harness-canary-percent:100}") int harnessCanaryPercent) {
-        this.agent = agent;
+                               @Value("${eagle.ai.v2.snapshot-reuse-enabled:true}") boolean snapshotReuseEnabled) {
+        this.runtimeFactory = runtimeFactory;
         this.metricService = metricService;
         this.metricPolicy = metricPolicy;
         this.evidenceService = evidenceService;
         this.conditionalGate = conditionalGate;
-        this.legacyEngine = legacyEngine;
-        this.fallbackV2Engine = fallbackV2Engine;
         this.snapshotStore = snapshotStore;
         this.onDemandReportPort = onDemandReportPort;
         this.remoteAnalyticsPort = remoteAnalyticsPort;
         this.objectMapper = objectMapper;
         this.analysisTimeoutMs = Math.max(2000L, analysisTimeoutMs);
-        this.harnessEnabled = harnessEnabled;
         this.onDemandReportEnabled = onDemandReportEnabled;
         this.snapshotReuseEnabled = snapshotReuseEnabled;
-        this.harnessCanaryPercent = Math.max(0, Math.min(100, harnessCanaryPercent));
     }
 
     @Override
     public AiV2Models.EngineAnswer answer(AiV2Models.EngineRequest request,
                                           AiRunContext context,
                                           AiExecutionState state) {
-        if (!harnessEnabled || !inHarnessCanary(request.sessionId())) {
-            return fallbackV2Engine.answer(request, context, state);
-        }
         AiV2Models.PinnedRoute route = request.pinnedRoute();
+        // ① 未锁定商品或数据集范围时直接返回显式降级结果，绝不基于未授权范围伪造指标。
         if (route == null || !route.pinnedContext()) {
-            return legacyEngine.answer(request, context, state);
+            return unpinnedDegradedAnswer();
         }
         return AiDatasetScope.withDataset(route.datasetKey(), () -> runHarness(request, route, context, state));
-    }
-
-    private boolean inHarnessCanary(String sessionId) {
-        if (harnessCanaryPercent >= 100 || sessionId == null || sessionId.isBlank()) {
-            return harnessCanaryPercent > 0;
-        }
-        if (harnessCanaryPercent <= 0) {
-            return false;
-        }
-        int bucket = Math.floorMod(sessionId.hashCode(), 100);
-        return bucket < harnessCanaryPercent;
     }
 
     private AiV2Models.EngineAnswer runHarness(AiV2Models.EngineRequest request,
                                                AiV2Models.PinnedRoute route,
                                                AiRunContext context,
                                                AiExecutionState state) {
+        // ① 读取 G2 签发的不可变 RoutePlan（若单测直调引擎未预置则按相同规则补齐），固化本轮范围与预算。
         RoutePlan plan = request.routePlan();
         if (plan == null) {
             boolean fallbackReportIntent = RoutePlanPlanner.isReportIntent(request.question());
-            ExecutionBudget budget = new ExecutionBudget(context, 2, 2);
+            ExecutionBudget budget = new ExecutionBudget(context, 2, 3);
             plan = RoutePlanPlanner.plan(route, budget, fallbackReportIntent);
         }
         state.pinRoutePlan(plan);
@@ -203,103 +153,90 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
                     "onDemandReportIntent", reportIntent));
         }
 
+        // ② 按需日报走独立快照核验与候选拼装分支，不在阶段二内部提前落库。
         if (reportIntent) {
             return runOnDemandReportBranch(request, route, plan, g3, rawToolbox, registry, context, state);
         }
 
+        // ③ 常规问答按 T1 直查 vs T2/T3 原生 HarnessAgent 委托分流执行。
         switch (plan.mode()) {
             case T1_DIRECT -> executeT1Direct(g3, rawToolbox);
-            case T2_SINGLE_EXPERT -> executeT2SingleExpert(request, route, plan, g3, rawToolbox, context, state);
-            case T3_MULTI_EXPERT -> executeT3MultiExpert(request, route, plan, g3, rawToolbox, context, state);
+            case T2_SINGLE_EXPERT -> executeStage2NativeHarness(
+                    STAGE2_T2_CONTROLLER_PROMPT, request, route, plan, g3, rawToolbox, registry, context, state);
+            case T3_MULTI_EXPERT -> executeStage2NativeHarness(
+                    STAGE2_T3_CONTROLLER_PROMPT, request, route, plan, g3, rawToolbox, registry, context, state);
         }
 
+        // ④ 条件证据不足时由 G4 验收处理，不再绕过 Harness 用 Java 补做专家任务。
         boolean conditional = route.intent() != null && route.intent().conditional();
         if (conditional && state.trendCompleted() && !hasT002Outcome(state)) {
             reconcileMissingT002(state);
         }
-        if (!state.hasAnyTrustedFact() && state.usable()) {
-            executeDeterministicFallback(route, g3, rawToolbox, state);
+        if (plan.mode() != ExecutionMode.T1_DIRECT
+                && (state.finalizedDraft() == null || !state.hasAnyTrustedFact())) {
+            // ⑤ T2/T3 需要原生主控完成结构化收口，缺少可信专家事实时返回明确失败。
+            String reason = "HARNESS_RESULT_INCOMPLETE";
+            String message = "专家协作未返回可验收结果，请重试。";
+            return new AiV2Models.EngineAnswer(AiV2Models.NarrativeDraft.of(message, "harness"),
+                    "harness", "FAILED", Map.of("answerText", message, "status", "FAILED"),
+                    Set.of(), List.of(), Map.of(), List.of(), Set.of(), List.of(), List.of(reason),
+                    route.metricContractVersion(), null, reason, route.startDate(), route.endDate());
         }
 
-        AiV2Models.EngineAnswer answer = buildEngineAnswer(route, plan, registry, state,
+        return buildEngineAnswer(route, plan, registry, state,
                 "harness-" + plan.mode().name().toLowerCase(Locale.ROOT), null);
-        // AnalysisSnapshot 不在此处写入：仅在外层 AiExecutionKernel 完成 G4 五道校验且通过后再持久化
-        return answer;
     }
 
-    /** T1 极速直查：Java 经 G3 直接取 L6 权威指标，不启动任何 Subagent 模型调用。 */
+    /** T1 极速直查：Java 经 G3 直接取 Analytics L6 权威指标，不启动任何子 Agent。 */
     private void executeT1Direct(G3ToolSecurityMiddleware g3, V2L6Toolbox rawToolbox) {
         g3.invokeDelegate(ExpertRole.DATA_AGENT, "summarize_metrics", rawToolbox::summarizeMetrics);
     }
 
-    /** T2 单专家委派：严格挂载该专家专属子工具集。 */
-    private void executeT2SingleExpert(AiV2Models.EngineRequest request,
-                                       AiV2Models.PinnedRoute route,
-                                       RoutePlan plan,
-                                       G3ToolSecurityMiddleware g3,
-                                       V2L6Toolbox rawToolbox,
-                                       AiRunContext context,
-                                       AiExecutionState state) {
-        ExpertRole role = plan.allowedExperts().stream().findFirst().orElse(ExpertRole.DATA_AGENT);
-        boolean invoked = false;
-        if (agent != null && agent.ready() && canInvokeModel(context, state) && plan.budget().tryEnterDepth()) {
-            try {
-                invoked = invokeSpecialist(role, request.question(), route, plan, g3, rawToolbox, context, state);
-            } finally {
-                plan.budget().exitDepth();
-            }
+    /** T2 / T3：进入原生 HarnessAgent 的执行阶段，经 AgentSpawnTool 分发获批叶子专家。 */
+    private void executeStage2NativeHarness(String template,
+                                            AiV2Models.EngineRequest request,
+                                            AiV2Models.PinnedRoute route,
+                                            RoutePlan plan,
+                                            G3ToolSecurityMiddleware g3,
+                                            V2L6Toolbox rawToolbox,
+                                            ResultRegistry registry,
+                                            AiRunContext context,
+                                            AiExecutionState state) {
+        if (runtimeFactory == null || !runtimeFactory.modelReady(context) || !canInvokeModel(context, state)) {
+            return;
         }
-        if (!invoked || !state.hasAnyTrustedFact()) {
-            executeDeterministicFallback(route, g3, rawToolbox, state);
-        }
-    }
-
-    /** T3 多专家深度协同：DataAgent（趋势/指标） → 条件放行 EvidenceAgent/InspectionAgent 共享黑板。 */
-    private void executeT3MultiExpert(AiV2Models.EngineRequest request,
-                                     AiV2Models.PinnedRoute route,
-                                     RoutePlan plan,
-                                     G3ToolSecurityMiddleware g3,
-                                     V2L6Toolbox rawToolbox,
-                                     AiRunContext context,
-                                     AiExecutionState state) {
+        List<String> allowedAgentIds = plan.allowedExperts().stream()
+                .map(G3AgentScopeMiddleware::agentIdFor)
+                .filter(id -> !id.isBlank())
+                .toList();
+        String task = route.intent() == null || route.intent().task() == null ? "OVERVIEW" : route.intent().task();
         boolean conditional = route.intent() != null && route.intent().conditional();
-        String q = request.question() == null ? "" : request.question();
-        // 阶段 A：DataAgent 先执行指标与趋势判定
-        g3.invokeDelegate(ExpertRole.DATA_AGENT, "get_trend", () -> rawToolbox.getTrend("day"));
+        String sysPrompt = template
+                .replace("%PLAN_VER%", String.valueOf(plan.planVersion()))
+                .replace("%DATASET%", String.valueOf(route.datasetKey()))
+                .replace("%SKUS%", String.valueOf(route.skus()))
+                .replace("%FROM%", String.valueOf(route.startDate()))
+                .replace("%TO%", String.valueOf(route.endDate()))
+                .replace("%TASK%", task)
+                .replace("%CONDITIONAL%", String.valueOf(conditional))
+                .replace("%ALLOWED_EXPERTS%", String.join(", ", allowedAgentIds));
 
-        boolean allowEvidence = !conditional
-                || (state.trendPolicyVerdict() != null
-                && state.trendPolicyVerdict().verdict() == MetricPolicy.Verdict.TRUE);
-
-        // 阶段 B：若需要深挖原因或风险，协调 EvidenceAgent；仅当显式涉及排行/对比且剩余预算充足时才查 product_ranking
-        if (allowEvidence && state.usable()) {
-            g3.invokeDelegate(ExpertRole.EVIDENCE_AGENT, "get_negative_reasons",
-                    () -> rawToolbox.getNegativeReasons(5));
-            boolean needsRanking = q.contains("排行") || q.contains("排名") || q.contains("对比") || q.contains("最差");
-            if (needsRanking && state.usable() && plan.budget().remainingToolCalls() > 0) {
-                g3.invokeDelegate(ExpertRole.INSPECTION_AGENT, "product_ranking",
-                        () -> rawToolbox.productRanking(5));
-            }
-        } else if (conditional) {
-            reconcileMissingT002(state);
-        }
-
-        // 若配置了大模型且还有预算，基于 ResultRegistry 已有可信事实组织最终叙述（避免无谓重复调用工具）
-        if (agent != null && agent.ready() && canInvokeModel(context, state) && plan.budget().tryEnterDepth()) {
-            try {
-                String groundedQuestion = request.question();
-                if (state.hasAnyTrustedFact()) {
-                    groundedQuestion = groundedQuestion + "\n\n[已通过 G3 校验的权威统计与证据汇总，请直接整合并调用 finalize_answer 提交，无需重复查询工具]: "
-                            + buildDeterministicSummary(route, state, state.trustedMetrics());
-                }
-                invokeSpecialist(ExpertRole.DATA_AGENT, groundedQuestion, route, plan, g3, rawToolbox, context, state);
-            } finally {
-                plan.budget().exitDepth();
-            }
-        }
+        long timeoutBudget = Math.min(analysisTimeoutMs, Math.max(1500L, state.remainingMillis()));
+        runtimeFactory.runStage2Controller(
+                sysPrompt,
+                request.question(),
+                route,
+                plan,
+                g3,
+                rawToolbox,
+                onDemandReportPort,
+                registry,
+                context,
+                state,
+                timeoutBudget);
     }
 
-    /** B1~B6 按需生成日报/专项报告分支：先做严格同范围复用与补查，仅产出候选报告命令交外层 G4 验收，不在 Harness 内落库。 */
+    /** 按需日报分支：先核对会话已验收快照与远端最新 dataVersion，不一致则在预算内重查，最后仅返回候选报告供外层 G4 验收。 */
     private AiV2Models.EngineAnswer runOnDemandReportBranch(AiV2Models.EngineRequest request,
                                                             AiV2Models.PinnedRoute route,
                                                             RoutePlan plan,
@@ -328,6 +265,7 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
                     route.endDate());
         }
 
+        // ① 探测当前范围最新源数据修订号 dataVersion，仅当会话快照通过 G4 且范围/口径/dataVersion 完全一致时才允许复用。
         Optional<AnalysisSnapshotEntity> cachedSnap = (snapshotReuseEnabled && snapshotStore != null)
                 ? snapshotStore.latestForSession(request.ownerHash(), request.sessionId())
                 : Optional.empty();
@@ -349,44 +287,30 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
             state.setResultVersion(cachedSnap.get().getResultVersion());
         }
 
-        // B3/B4：无同范围同版本快照或开关关闭时，必须在预算内重查 Analytics（不得回退旧快照）
+        // ② 无法证明版本一致或缺少可信指标时，按当前权限与预算重新查询 Analytics，绝不复用旧快照。
         boolean reQueried = !sameScopeAndVersion || prevFindings.isEmpty() || state.trustedMetrics().isEmpty();
+        boolean harnessAvailable = runtimeFactory != null && runtimeFactory.modelReady(context);
         if (reQueried) {
-            g3.invokeDelegate(ExpertRole.DATA_AGENT, "get_trend", () -> rawToolbox.getTrend("day"));
-            if (state.usable()) {
-                g3.invokeDelegate(ExpertRole.EVIDENCE_AGENT, "get_negative_reasons",
-                        () -> rawToolbox.getNegativeReasons(5));
+            if (!harnessAvailable) {
+                return reportBranchFailure(route, "HARNESS_MODEL_UNAVAILABLE",
+                        "当前快照无法复用，且 AI 模型不可用。请恢复模型服务后重新生成日报。");
             }
-            if (state.trustedMetrics().isEmpty()) {
-                return new AiV2Models.EngineAnswer(
-                        AiV2Models.NarrativeDraft.of("底层 Analytics 查询失败或预算不足，无法基于可信指标生成日报，请重试。",
-                                "harness-analytics-failed"),
-                        "harness-analytics-failed",
-                        "FAILED",
-                        Map.of("answerText", "底层 Analytics 查询失败或预算不足，无法基于可信指标生成日报，请重试。", "status", "FAILED"),
-                        Set.of(),
-                        List.of(),
-                        Map.of(),
-                        List.of(),
-                        Set.of(),
-                        List.of(),
-                        List.of("ANALYTICS_QUERY_FAILED"),
-                        route.metricContractVersion(),
-                        null,
-                        "ANALYTICS_QUERY_FAILED",
-                        route.startDate(),
-                        route.endDate());
+            executeStage2NativeHarness(STAGE2_T3_CONTROLLER_PROMPT, request, route, plan,
+                    g3, rawToolbox, registry, context, state);
+            if (state.trustedMetrics().isEmpty() || state.finalizedDraft() == null) {
+                return reportBranchFailure(route, "HARNESS_RESULT_INCOMPLETE",
+                        "主控未完成补查或缺少可信指标，请重试。");
             }
             reusedAnalysisSnapId = null;
-        } else if (RoutePlanPlanner.needsSupplementalEvidence(state) && state.usable()) {
-            g3.invokeDelegate(ExpertRole.EVIDENCE_AGENT, "get_negative_reasons",
-                    () -> rawToolbox.getNegativeReasons(5));
+        } else if (harnessAvailable && RoutePlanPlanner.needsSupplementalEvidence(state) && state.usable()) {
+            executeStage2NativeHarness(STAGE2_REPORT_EVIDENCE_PROMPT, request, route, plan,
+                    g3, rawToolbox, registry, context, state);
             if (state.sourceDataVersion() != null && !Objects.equals(probedDataVersion, state.sourceDataVersion())) {
                 reusedAnalysisSnapId = null;
             }
         }
 
-        // B5：Report Skill 组织候选报告结构（暂不直接落库；由外层 AiExecutionKernel G4 通过后再冻结 Analytics 快照与写操作）
+        // ③ 组装候选报告命令挂入 EngineAnswer，交由外层 AiExecutionKernel 完成 G4 五道校验后再执行快照冻结与保存。
         String effectiveDataVersion = state.sourceDataVersion() != null ? state.sourceDataVersion() : probedDataVersion;
         String effectiveResultVersion = state.resultVersion() != null
                 ? state.resultVersion()
@@ -414,6 +338,14 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
         AiV2Models.EngineAnswer draftAnswer = buildEngineAnswer(
                 route, plan, registry, state, "harness-on-demand-report", Map.of());
         return draftAnswer.withPendingOnDemandReport(candidateReq);
+    }
+
+    private AiV2Models.EngineAnswer reportBranchFailure(AiV2Models.PinnedRoute route, String code, String message) {
+        return new AiV2Models.EngineAnswer(
+                AiV2Models.NarrativeDraft.of(message, "harness-on-demand-failed"),
+                "harness-on-demand-failed", "FAILED", Map.of("answerText", message, "status", "FAILED"),
+                Set.of(), List.of(), Map.of(), List.of(), Set.of(), List.of(), List.of(code),
+                route.metricContractVersion(), null, code, route.startDate(), route.endDate());
     }
 
     @SuppressWarnings("unchecked")
@@ -489,79 +421,6 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
         }
     }
 
-    private boolean invokeSpecialist(ExpertRole role,
-                                     String question,
-                                     AiV2Models.PinnedRoute route,
-                                     RoutePlan plan,
-                                     G3ToolSecurityMiddleware g3,
-                                     V2L6Toolbox rawToolbox,
-                                     AiRunContext context,
-                                     AiExecutionState state) {
-        Toolkit toolkit = new Toolkit();
-        String template;
-        switch (role) {
-            case EVIDENCE_AGENT -> {
-                toolkit.registerTool(new EvidenceExpertToolbox(g3, rawToolbox, objectMapper));
-                template = EVIDENCE_PROMPT;
-            }
-            case INSPECTION_AGENT -> {
-                toolkit.registerTool(new InspectionExpertToolbox(g3, rawToolbox, objectMapper));
-                template = INSPECTION_PROMPT;
-            }
-            default -> {
-                toolkit.registerTool(new DataExpertToolbox(g3, rawToolbox, objectMapper));
-                template = DATA_PROMPT;
-            }
-        }
-        String prompt = template
-                .replace("%DATASET%", String.valueOf(route.datasetKey()))
-                .replace("%SKUS%", String.valueOf(route.skus()))
-                .replace("%FROM%", String.valueOf(route.startDate()))
-                .replace("%TO%", String.valueOf(route.endDate()));
-        G3AgentScopeMiddleware middleware = new G3AgentScopeMiddleware(plan, role, state);
-        try {
-            return agent.callAgent("voicemind-" + role.name().toLowerCase(Locale.ROOT),
-                    prompt, question, toolkit, middleware, context,
-                    Math.min(analysisTimeoutMs, Math.max(1000L, g3.session().state().remainingMillis())));
-        } catch (RuntimeException e) {
-            log.warn("harness specialist {} failed requestId={} msg={}", role, context.requestId(), e.getMessage());
-            return false;
-        }
-    }
-
-    private void executeDeterministicFallback(AiV2Models.PinnedRoute route,
-                                              G3ToolSecurityMiddleware g3,
-                                              V2L6Toolbox toolbox,
-                                              AiExecutionState state) {
-        String task = route.intent() == null || route.intent().task() == null
-                ? "OVERVIEW" : route.intent().task().toUpperCase(Locale.ROOT);
-        boolean conditional = route.intent() != null && route.intent().conditional();
-        switch (task) {
-            case "TREND_THEN_REASONS" -> {
-                g3.invokeDelegate(ExpertRole.DATA_AGENT, "get_trend", () -> toolbox.getTrend("day"));
-                if (!conditional || (state.trendPolicyVerdict() != null
-                        && state.trendPolicyVerdict().verdict() == MetricPolicy.Verdict.TRUE)) {
-                    g3.invokeDelegate(ExpertRole.EVIDENCE_AGENT, "get_negative_reasons",
-                            () -> toolbox.getNegativeReasons(5));
-                } else {
-                    reconcileMissingT002(state);
-                }
-            }
-            case "TREND" -> g3.invokeDelegate(ExpertRole.DATA_AGENT, "get_trend",
-                    () -> toolbox.getTrend("day"));
-            case "NEGATIVE_REASON", "ALERT_FOLLOW" -> g3.invokeDelegate(ExpertRole.EVIDENCE_AGENT,
-                    "get_negative_reasons", () -> toolbox.getNegativeReasons(5));
-            case "COMPARISON" -> g3.invokeDelegate(ExpertRole.DATA_AGENT, "compare_periods",
-                    toolbox::comparePeriods);
-            case "RANKING" -> g3.invokeDelegate(ExpertRole.DATA_AGENT, "product_ranking",
-                    () -> toolbox.productRanking(5));
-            case "COMMENT_LIST" -> g3.invokeDelegate(ExpertRole.EVIDENCE_AGENT, "search_reviews",
-                    () -> toolbox.searchReviews(null, null, 5));
-            default -> g3.invokeDelegate(ExpertRole.DATA_AGENT, "summarize_metrics",
-                    toolbox::summarizeMetrics);
-        }
-    }
-
     private AiV2Models.EngineAnswer buildEngineAnswer(AiV2Models.PinnedRoute route,
                                                       RoutePlan plan,
                                                       ResultRegistry registry,
@@ -618,6 +477,7 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
         answerBody.put("executionMode", plan.mode().name());
         answerBody.put("planVersion", plan.planVersion());
         answerBody.put("findingsCount", registry.findings().size());
+        answerBody.put("delegations", state.delegations());
         answerBody.put("status", draft != null && draft.get("status") != null ? draft.get("status") : "OK");
         answerBody.put("metrics", metrics);
         answerBody.put("tags", state.negativeTags());
@@ -651,6 +511,26 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
                 route.endDate());
     }
 
+    private AiV2Models.EngineAnswer unpinnedDegradedAnswer() {
+        return new AiV2Models.EngineAnswer(
+                null,
+                "unpinned-degraded",
+                "DEGRADED",
+                Map.of("summary", "未锁定授权商品或数据集范围，无法基于 L6 权威口径回答，请补充具体商品或时间范围。"),
+                Set.of(),
+                List.of(),
+                Map.of(),
+                List.of(),
+                Set.of(),
+                List.of(),
+                List.of("UNPINNED_CONTEXT"),
+                MetricContract.VERSION,
+                null,
+                "UNPINNED_CONTEXT",
+                null,
+                null);
+    }
+
     private void reconcileMissingT002(AiExecutionState state) {
         MetricPolicy.PolicyVerdict verdict = state.trendPolicyVerdict();
         if (verdict == null) {
@@ -676,11 +556,14 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
                 .anyMatch(c -> AiV2Models.ConditionalOutcome.RULE_T002.equals(c.ruleId()));
     }
 
-    private String buildDeterministicSummary(AiV2Models.PinnedRoute route, AiExecutionState state,
+    private String buildDeterministicSummary(AiV2Models.PinnedRoute route,
+                                             AiExecutionState state,
                                              Map<String, Object> metrics) {
         StringBuilder sb = new StringBuilder();
+        String skuText = (route.skus() == null || route.skus().isEmpty())
+                ? "全盘商品" : ("商品 " + String.join(",", route.skus()));
         sb.append("范围 ").append(route.startDate()).append(" ~ ").append(route.endDate())
-                .append("（商品 ").append(String.join(",", route.skus())).append("）：");
+                .append("（").append(skuText).append("）：");
         Object t = metrics.get("T");
         Object n = metrics.get("N");
         Object ratio = metrics.get("RATIO_N_T");
@@ -754,18 +637,11 @@ public class HarnessAnswerEngine implements AiAnswerEngine {
         if (context == null || (state != null && !state.usable())) {
             return false;
         }
-        return !context.cancelled()
+        boolean agentEnabled = context.runtime() == null || context.runtime().agentEnabled();
+        return agentEnabled
+                && !context.cancelled()
                 && context.modelRemainingMillis() > 0
                 && context.requestRemainingMillis() > 0
                 && context.modelCalls() < context.maxModelCalls();
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> decodeMap(String json) {
-        try {
-            return objectMapper.readValue(json, Map.class);
-        } catch (Exception e) {
-            return Map.of("raw", String.valueOf(json));
-        }
     }
 }

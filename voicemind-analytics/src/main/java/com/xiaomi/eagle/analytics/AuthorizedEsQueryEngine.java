@@ -229,16 +229,30 @@ public class AuthorizedEsQueryEngine {
         body.put("size", 0);
         body.put("track_total_hits", true);
         body.set("query", buildBaseBoolQuery(req.datasetKey(), effectiveSkus, req.platforms(), from, to));
-        body.putObject("aggs").putObject("max_doc_ver").putObject("max").put("field", "docVersion");
+        ObjectNode aggsNode = body.putObject("aggs");
+        aggsNode.putObject("maxDocVersion").putObject("max").put("field", "docVersion");
+        aggsNode.putObject("sumDocVersion").putObject("sum").put("field", "docVersion");
+        aggsNode.putObject("maxSeqNo").putObject("max").put("field", "_seq_no");
+        aggsNode.putObject("sumSeqNo").putObject("sum").put("field", "_seq_no");
+        addSourceIndexAggregation(aggsNode);
         try {
+            // ① 使用与正式查询完全一致的 baseQuery 探测命中文档数、docVersion 与 ES 分片序列修订号（_seq_no）。
             JsonNode resp = esClient.search(idx.existingIndices, body);
+            if (resp.path("timed_out").asBoolean() || resp.path("_shards").path("failed").asInt() > 0) {
+                throw new IllegalStateException("ES 返回部分结果，无法确认源数据版本");
+            }
             long count = resp.path("hits").path("total").path("value").asLong(0L);
             JsonNode aggs = resp.path("aggregations");
-            long maxDocVer = aggs.has("max_doc_ver")
-                    ? aggs.path("max_doc_ver").path("value").asLong(0L)
-                    : aggs.path("maxDocVersion").path("value").asLong(0L);
+            long maxDocVer = aggs.has("maxDocVersion")
+                    ? aggs.path("maxDocVersion").path("value").asLong(0L)
+                    : aggs.path("max_doc_ver").path("value").asLong(0L);
+            long sumDocVer = aggs.path("sumDocVersion").path("value").asLong(0L);
+            long maxSeqNo = aggs.path("maxSeqNo").path("value").asLong(0L);
+            long sumSeqNo = aggs.path("sumSeqNo").path("value").asLong(0L);
+            // ② 汇总文档数、docVersion 极值/总和与 _seq_no 极值/总和生成源数据修订号，原位补数或重跑标签时也会立即推进。
             String dataVersion = computeSourceDataVersion(
-                    req.datasetKey(), effectiveSkus, req.platforms(), from, to, count, maxDocVer);
+                    req.datasetKey(), effectiveSkus, req.platforms(), from, to,
+                    count, maxDocVer, sumDocVer, maxSeqNo, sumSeqNo, sourceIndexSignature(aggs));
             return new AnalyticsReadinessResponse(
                     true, null, count == 0 ? "窗口无新增评论（零评论就绪）" : "数据就绪",
                     count == 0L, dataVersion, req.datasetKey(), req.scopeKey(), from, to,
@@ -295,6 +309,9 @@ public class AuthorizedEsQueryEngine {
             boolean tagSpecified = tagIds != null && !tagIds.isEmpty();
             long tagHits = tagSpecified ? aggs.path("tagHit").path("doc_count").asLong(0L) : 0L;
             long maxDocVer = aggs.path("maxDocVersion").path("value").asLong(0L);
+            long sumDocVer = aggs.path("sumDocVersion").path("value").asLong(0L);
+            long maxSeqNo = aggs.path("maxSeqNo").path("value").asLong(0L);
+            long sumSeqNo = aggs.path("sumSeqNo").path("value").asLong(0L);
 
             SentimentBucket sb = parseSentimentBuckets(aggs, status, total, confirmed);
             long positive = sb != null ? sb.positive : 0L;
@@ -304,10 +321,14 @@ public class AuthorizedEsQueryEngine {
             double sentimentCoverage = total > 0 ? round4((double) confirmed / total) : 0d;
             double tagCoverage = negative > 0 ? round4((double) kNeg / negative) : (tagged > 0 ? 1d : 0d);
 
+            String sourceIndices = sourceIndexSignature(aggs);
             String resultVersion = sha256Short(datasetKey + "|" + normalizeStrings(skus) + "|"
                     + normalizeStrings(platforms) + "|" + from + "|" + to + "|"
-                    + METRIC_CONTRACT_VERSION + "|" + total + "|" + confirmed + "|" + negative + "|" + maxDocVer);
-            String dataVersion = computeSourceDataVersion(datasetKey, skus, platforms, from, to, total, maxDocVer);
+                    + METRIC_CONTRACT_VERSION + "|" + total + "|" + confirmed + "|" + negative
+                    + "|" + maxDocVer + "|" + sumDocVer + "|" + maxSeqNo + "|" + sumSeqNo + "|" + sourceIndices);
+            String dataVersion = computeSourceDataVersion(
+                    datasetKey, skus, platforms, from, to,
+                    total, maxDocVer, sumDocVer, maxSeqNo, sumSeqNo, sourceIndices);
 
             Map<String, MetricValueView> metrics = computeMetrics(
                     status, total, confirmed, negative, kNeg, tagSpecified, tagHits, sb, reasons);
@@ -373,6 +394,10 @@ public class AuthorizedEsQueryEngine {
         }
 
         aggs.putObject("maxDocVersion").putObject("max").put("field", "docVersion");
+        aggs.putObject("sumDocVersion").putObject("sum").put("field", "docVersion");
+        aggs.putObject("maxSeqNo").putObject("max").put("field", "_seq_no");
+        aggs.putObject("sumSeqNo").putObject("sum").put("field", "_seq_no");
+        addSourceIndexAggregation(aggs);
 
         if (includeTrend) {
             ObjectNode byDay = aggs.putObject("byDay");
@@ -692,6 +717,16 @@ public class AuthorizedEsQueryEngine {
         return Math.round(val * 10000d) / 10000d;
     }
 
+    /**
+     * 计算源数据修订号（dataVersion）：
+     * <ul>
+     *   <li>空 {@code skus} 列表表示该数据集全盘范围，非空则去重排序归一化；</li>
+     *   <li>空 {@code platforms} 列表表示不限平台（全平台范围），非空则去重排序归一化；</li>
+     *   <li>同时纳入文档数、{@code docVersion} 最大值/总和以及 ES {@code _seq_no} 最大值/总和，
+     *       即使发生“文档总数与最大 docVersion 均不变”的原位重标/补数修改，ES 分片序列号有助于识别变化，
+     *       查询和就绪探测使用相同的生成规则。</li>
+     * </ul>
+     */
     public static String computeSourceDataVersion(String datasetKey,
                                                   List<String> skus,
                                                   List<String> platforms,
@@ -699,10 +734,53 @@ public class AuthorizedEsQueryEngine {
                                                   LocalDate to,
                                                   long count,
                                                   long maxDocVer) {
+        return computeSourceDataVersion(datasetKey, skus, platforms, from, to, count, maxDocVer, 0L, 0L, 0L);
+    }
+
+    public static String computeSourceDataVersion(String datasetKey,
+                                                  List<String> skus,
+                                                  List<String> platforms,
+                                                  LocalDate from,
+                                                  LocalDate to,
+                                                  long count,
+                                                  long maxDocVer,
+                                                  long sumDocVer,
+                                                  long maxSeqNo,
+                                                  long sumSeqNo) {
+        return computeSourceDataVersion(datasetKey, skus, platforms, from, to,
+                count, maxDocVer, sumDocVer, maxSeqNo, sumSeqNo, "");
+    }
+
+    private static String computeSourceDataVersion(String datasetKey, List<String> skus, List<String> platforms,
+                                                   LocalDate from, LocalDate to, long count, long maxDocVer,
+                                                   long sumDocVer, long maxSeqNo, long sumSeqNo, String sourceIndices) {
         List<String> normSkus = normalizeStrings(skus);
         List<String> normPlatforms = normalizeStrings(platforms);
         return "sdv-" + sha256Short(datasetKey + "|" + normSkus + "|" + normPlatforms
-                + "|" + from + "|" + to + "|" + METRIC_CONTRACT_VERSION + "|" + count + "|" + maxDocVer);
+                + "|" + from + "|" + to + "|" + METRIC_CONTRACT_VERSION
+                + "|" + count + "|" + maxDocVer + "|" + sumDocVer + "|" + maxSeqNo + "|" + sumSeqNo
+                + "|" + sourceIndices);
+    }
+
+    private static void addSourceIndexAggregation(ObjectNode aggs) {
+        aggs.putObject("sourceIndices").putObject("terms")
+                .put("field", "_index").put("size", 512).putObject("order").put("_key", "asc");
+    }
+
+    private static String sourceIndexSignature(JsonNode aggs) {
+        // ① 和业务聚合使用同一次检索结果。别名切换后，即使指标相同也会生成新的版本。
+        JsonNode indexAgg = aggs.path("sourceIndices");
+        if (indexAgg.path("sum_other_doc_count").asLong() > 0) {
+            throw new IllegalStateException("命中索引超过版本聚合上限");
+        }
+        Map<String, Long> countsByIndex = new java.util.TreeMap<>();
+        indexAgg.path("buckets").forEach(bucket ->
+                countsByIndex.put(bucket.path("key").asText(), bucket.path("doc_count").asLong()));
+        return countsByIndex.toString();
+    }
+
+    public static List<String> normalizeScopeList(List<String> items) {
+        return normalizeStrings(items);
     }
 
     private static List<String> normalizeStrings(List<String> items) {

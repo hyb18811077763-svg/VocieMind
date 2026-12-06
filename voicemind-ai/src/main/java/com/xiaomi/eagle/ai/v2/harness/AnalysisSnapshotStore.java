@@ -205,14 +205,12 @@ public class AnalysisSnapshotStore {
         if (items == null || items.isEmpty()) {
             return List.of();
         }
-        List<String> clean = new ArrayList<>();
-        for (String item : items) {
-            if (item != null && !item.isBlank()) {
-                clean.add(item.trim());
-            }
-        }
-        Collections.sort(clean);
-        return List.copyOf(clean);
+        return items.stream()
+                .filter(item -> item != null && !item.isBlank())
+                .map(String::trim)
+                .distinct()
+                .sorted()
+                .toList();
     }
 
     private static List<String> castStrings(Object raw) {
@@ -232,8 +230,12 @@ public class AnalysisSnapshotStore {
         if (route == null || route.datasetKey() == null) {
             return "";
         }
-        if (route.skus() != null && route.skus().size() == 1) {
-            return route.datasetKey() + "|sku:" + route.skus().get(0);
+        List<String> normSkus = normalizeList(route.skus());
+        if (normSkus.size() == 1) {
+            return route.datasetKey() + "|sku:" + normSkus.get(0);
+        }
+        if (normSkus.size() > 1) {
+            return route.datasetKey() + "|skus:" + String.join(",", normSkus);
         }
         return route.datasetKey();
     }

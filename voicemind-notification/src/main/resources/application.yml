@@ -1,0 +1,40 @@
+server:
+  port: 8085
+
+spring:
+  application:
+    name: voicemind-notification
+  datasource:
+    url: ${VOICEMIND_NOTIFICATION_DB_URL:jdbc:h2:mem:notify_db;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1}
+    driver-class-name: ${VOICEMIND_NOTIFICATION_DB_DRIVER:org.h2.Driver}
+    username: ${VOICEMIND_NOTIFICATION_DB_USER:sa}
+    password: ${VOICEMIND_NOTIFICATION_DB_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: ${VOICEMIND_NOTIFICATION_DDL_AUTO:create-drop}
+    open-in-view: false
+  rabbitmq:
+    host: ${VOICEMIND_RABBIT_HOST:127.0.0.1}
+    port: ${VOICEMIND_RABBIT_PORT:5672}
+    virtual-host: ${VOICEMIND_RABBIT_VHOST:/voicemind}
+    username: ${VOICEMIND_RABBIT_NOTIFY_USER:voicemind}
+    password: ${VOICEMIND_RABBIT_NOTIFY_PASSWORD:voicemind123}
+    listener:
+      simple:
+        acknowledge-mode: manual
+        prefetch: 10
+        auto-startup: ${VOICEMIND_NOTIFICATION_CONSUMER_ENABLED:true}
+
+voicemind:
+  security:
+    gateway-secret: ${VOICEMIND_GATEWAY_SECRET:voicemind-v21-gateway-hmac-secret-20261206}
+    service-secret: ${VOICEMIND_SERVICE_SECRET:voicemind-v21-service-hmac-secret-20261206}
+  clients:
+    backend-base-url: ${VOICEMIND_BACKEND_URI:http://127.0.0.1:8081}
+  notification:
+    consumer-enabled: ${VOICEMIND_NOTIFICATION_CONSUMER_ENABLED:true}
+    require-auth: ${VOICEMIND_NOTIFICATION_REQUIRE_AUTH:true}
+    trust-gateway-header: ${VOICEMIND_NOTIFICATION_TRUST_GATEWAY:false}
+    require-gateway-proxy: ${VOICEMIND_NOTIFICATION_REQUIRE_PROXY:false}
+    allowed-users: ${VOICEMIND_NOTIFICATION_USERS:alice,analyst,admin,default}
+    admin-token: ${VOICEMIND_NOTIFICATION_ADMIN_TOKEN:eagle-demo-admin}

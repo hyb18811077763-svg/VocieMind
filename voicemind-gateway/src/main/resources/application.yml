@@ -25,7 +25,11 @@ spring:
             - id: voicemind-report
               uri: ${VOICEMIND_REPORT_URI:http://127.0.0.1:8083}
               predicates:
-                - Path=/api/reports/**,/api/notifications/**
+                - Path=/api/reports/**
+            - id: voicemind-notification
+              uri: ${VOICEMIND_NOTIFICATION_URI:http://127.0.0.1:8085}
+              predicates:
+                - Path=/api/notifications/**
             - id: voicemind-analytics
               uri: ${VOICEMIND_ANALYTICS_URI:http://127.0.0.1:8082}
               predicates:

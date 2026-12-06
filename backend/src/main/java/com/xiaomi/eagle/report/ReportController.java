@@ -191,7 +191,6 @@ public class ReportController {
     public ApiResponse<Map<String, Object>> config() {
         return ApiResponse.ok(Map.of(
                 "enabled", properties.isEnabled(),
-                "schedulerEnabled", properties.isSchedulerEnabled(),
                 "metricVersion", properties.getMetricVersion(),
                 "minSample", properties.getMinSample()));
     }

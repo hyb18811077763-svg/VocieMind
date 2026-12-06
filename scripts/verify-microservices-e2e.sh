@@ -5,6 +5,10 @@ echo "=== 1. Gateway Edge Security & Route Checks (http://127.0.0.1:8080) ==="
 curl -sf http://127.0.0.1:8080/api/analytics/health | grep -q '"status":"UP"'
 curl -sf http://127.0.0.1:8080/api/reports/health | grep -q '"status":"UP"'
 curl -sf http://127.0.0.1:8080/api/ai/health | grep -q '"status":"UP"'
+# ① 验证新服务入口，防止网关仍把站内信请求转发给旧 Report。
+curl -sf http://127.0.0.1:8080/api/notifications/health | grep -q '"service":"voicemind-notification"'
+curl -sf http://127.0.0.1:8086/api/spark-executor/health | grep -q '"service":"voicemind-spark-executor"'
+
 curl -sf http://127.0.0.1:8080/api/demo/dataset | head -c 200; echo ""
 
 INTERNAL_CODE="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/internal/v1/analytics/query)"
@@ -48,7 +52,7 @@ narrow = post_json("http://127.0.0.1:8081/internal/v1/auth/scope-token", {
 
 # Live ES query via Analytics (8082) verified with scope_reader Redis ACL
 q = post_json("http://127.0.0.1:8082/internal/v1/analytics/query", {
-    "requestId": "e2e-q-1", "datasetKey": "ds:电商:demo", "skus": ["P0001"], "platforms": [],
+    "requestId": "e2e-q-1", "datasetKey": "ds:电商:demo", "skus": ["P0001", "P0002"], "platforms": [],
     "fromInclusive": "2026-11-01", "toExclusive": "2026-11-30", "granularity": "day",
     "metricIds": ["T", "C", "N", "PSI", "N/C"], "tagIds": [],
     "includeTrend": True, "includeTags": True, "includePrevious": False, "callerClass": "INTERACTIVE"
@@ -59,7 +63,9 @@ assert q["total"] > 0
 # Freeze DataSnapshot covering [P0001, P0002]
 snap = post_json("http://127.0.0.1:8082/internal/v1/analytics/snapshots", {
     "requestId": "e2e-snap-1", "datasetKey": "ds:电商:demo", "skus": ["P0001", "P0002"], "platforms": [],
-    "fromInclusive": "2026-11-01", "toExclusive": "2026-11-30", "metrics": q["metrics"], "ttlHours": 24
+    "fromInclusive": "2026-11-01", "toExclusive": "2026-11-30", "metrics": q["metrics"], "ttlHours": 24,
+    "metricContractVersion": q["metricContractVersion"], "policyVersion": q["policyVersion"],
+    "dataVersion": q["dataVersion"], "resultVersion": q["resultVersion"]
 }, {"X-Scope-Token": wide["scopeToken"]})
 snap_id = snap["snapshotId"]
 
@@ -105,7 +111,7 @@ sess = "e2e-sess-" + uuid.uuid4().hex[:10]
 req1 = "e2e-req-" + uuid.uuid4().hex[:10]
 
 st1, r1 = call("POST", "http://127.0.0.1:8080/api/ai/requests", {
-    "sessionId": sess, "requestId": req1, "question": "P0001 最近一周差评率是多少？",
+    "sessionId": sess, "requestId": req1, "question": "P0001 在选定时间范围内的差评率是多少？",
     "datasetKey": "ds:电商:demo", "sku": "P0001", "from": "2026-11-01", "to": "2026-11-30"
 }, {"X-User": "demo"})
 assert st1 in (200, 202), f"unexpected status {st1}"
@@ -113,7 +119,7 @@ assert st1 in (200, 202), f"unexpected status {st1}"
 for _ in range(80):
     _, st_view = call("GET", f"http://127.0.0.1:8080/api/ai/requests/{req1}", headers={"X-User": "demo"})
     state = st_view["data"]["state"]
-    if state in ("SUCCEEDED", "FAILED", "CANCELLED"):
+    if state in ("SUCCEEDED", "FAILED", "CANCELLED", "NEEDS_INPUT"):
         print(f"AI T1_DIRECT finished state={state}")
         assert state == "SUCCEEDED", f"AI T1 failed: {st_view}"
         break
@@ -132,26 +138,32 @@ with opener.open(sse_req, timeout=10) as sr:
 # On-Demand Report B1~B6 reusing AnalysisSnapshot -> RemoteOnDemandReportPort -> MySQL + Outbox -> RabbitMQ -> Inbox
 req2 = "e2e-rpt-" + uuid.uuid4().hex[:10]
 call("POST", "http://127.0.0.1:8080/api/ai/requests", {
-    "sessionId": sess, "requestId": req2, "question": "基于刚才的分析生成今日日报",
+    "sessionId": sess, "requestId": req2, "question": "基于刚才的分析生成日报并保存",
     "datasetKey": "ds:电商:demo", "sku": "P0001", "from": "2026-11-01", "to": "2026-11-30"
 }, {"X-User": "demo"})
 
 for _ in range(80):
     _, st_rpt = call("GET", f"http://127.0.0.1:8080/api/ai/requests/{req2}", headers={"X-User": "demo"})
     state = st_rpt["data"]["state"]
-    if state in ("SUCCEEDED", "FAILED", "CANCELLED"):
+    if state in ("SUCCEEDED", "FAILED", "CANCELLED", "NEEDS_INPUT"):
         print(f"On-Demand Report finished state={state}")
         assert state == "SUCCEEDED", f"On-Demand Report failed: {st_rpt}"
+        published = st_rpt["data"]["answer"].get("answer", {}).get("generatedReport")
+        assert published and published.get("versionId"), f"No published report: {st_rpt}"
+        assert published["reportType"] == "DAILY", f"Unexpected report type: {published}"
         break
     time.sleep(0.25)
 
-# Poll Notification Inbox (through Gateway -> voicemind-report) for RabbitMQ delivered inbox message
+else:
+    raise AssertionError("On-Demand Report timed out")
+
+# ② 精确匹配本次发布版本，已有的旧站内信不计入验收。
 found = None
 for _ in range(30):
     _, inbox = call("GET", "http://127.0.0.1:8080/api/notifications/inbox?limit=10", headers={"X-User": "demo"})
     items = inbox["data"]
-    if items:
-        found = items[0]
+    found = next((item for item in items if item["reportVersionId"] == published["versionId"]), None)
+    if found is not None:
         break
     time.sleep(0.5)
 
@@ -159,7 +171,10 @@ assert found is not None, "Expected Outbox -> RabbitMQ -> Inbox message for user
 print(f"Inbox notification delivered via RabbitMQ: id={found['id']} versionId={found['reportVersionId']} title={found['title']}")
 _, unread = call("GET", "http://127.0.0.1:8080/api/notifications/inbox/unread-count", headers={"X-User": "demo"})
 print(f"Inbox unread count before markRead: {unread['data']}")
-call("POST", f"http://127.0.0.1:8080/api/notifications/inbox/{found['id']}/read", headers={"X-User": "demo"})
+message_id = found["id"]
+call("POST", f"http://127.0.0.1:8080/api/notifications/inbox/{message_id}/read", headers={"X-User": "demo"})
+_, inbox = call("GET", "http://127.0.0.1:8080/api/notifications/inbox?limit=10", headers={"X-User": "demo"})
+assert any(item["id"] == message_id and item["read"] for item in inbox["data"]), "Message did not become read"
 print("Inbox mark-read E2E PASSED.")
 PY
 

@@ -271,14 +271,7 @@ aiHttp.interceptors.response.use(
 )
 
 export const aiApi = {
-  getQa: (params) => aiHttp.get('/ai/qa', { params: buildQuery(params) }),
-  ask: (data) => aiHttp.post('/ai/qa/ask', data),
-  /** 今日舆情研判：GET 只读缓存（无缓存返回 null），只有用户点生成才调 POST */
-  getDailyInsight: (params) => aiHttp.get('/ai/insight/daily', { params: buildQuery(params) }),
-  generateDailyInsight: (data) => aiHttp.post('/ai/insight/daily/generate', data),
-  insightDates: () => aiHttp.get('/ai/insight/daily/dates'),
-  /** 预警行 / 图表卡的 AI 解读；同目标同日期命中缓存不打模型 */
-  explainInsight: (data) => aiHttp.post('/ai/insight/explain', data)
+  getQa: (params) => aiHttp.get('/ai/qa', { params: buildQuery(params) })
 }
 
 /**

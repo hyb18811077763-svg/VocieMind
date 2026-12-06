@@ -332,8 +332,7 @@ eagle:
 
   report:
     enabled: ${EAGLE_REPORT_ENABLED:true}
-    scheduler-enabled: ${EAGLE_REPORT_SCHEDULER_ENABLED:false}
-    # 允许提交的报告范围（数据集维度）。留空=只允许当前数据集的 user/demo/official 三个域，
+    # 定时日报已下线：日报仅由用户在 AI 助手按需发起，自动周报由独立 voicemind-report + XXL-JOB 调度
     # 不传 scopeKey 时行为与以前完全一致；显式列出才放行官方/其它已授权数据集。
     allowed-scope-keys:
       - ds:美妆:official
@@ -380,7 +379,6 @@ eagle:
     # 官方数据集（ds:*:official）就用 official_ingest_batch / OfficialReadinessService 判定
     official-readiness-enabled: ${EAGLE_REPORT_OFFICIAL_READINESS:true}
     zone: Asia/Shanghai
-    daily-cron: ${EAGLE_REPORT_DAILY_CRON:0 0 7 * * *}
     tick-ms: ${EAGLE_REPORT_TICK_MS:15000}
     check-interval-seconds: ${EAGLE_REPORT_CHECK_INTERVAL_SECONDS:20}
     max-wait-seconds: ${EAGLE_REPORT_MAX_WAIT_SECONDS:900}

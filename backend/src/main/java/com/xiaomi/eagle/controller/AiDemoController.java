@@ -7,7 +7,10 @@ import com.xiaomi.eagle.common.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.format.annotation.DateTimeFormat;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -32,6 +35,9 @@ public class AiDemoController {
 
     private final AiDemoService aiDemoService;
     private final AiCacheStore aiCacheStore;
+
+    @Value("${eagle.ai.v2.local-request-api-enabled:true}")
+    private boolean localRequestApiEnabled = true;
 
     public record AskRequest(String questionId, LocalDate date, Boolean refresh) {
     }
@@ -69,6 +75,7 @@ public class AiDemoController {
     @Operation(summary = "自然语言提问：Java 识别意图 + 算 facts，eagle-ai 只写说明（不落缓存）")
     @PostMapping("/nl/ask")
     public ApiResponse<AiDemoModels.NlResponse> nlAsk(@RequestBody(required = false) NlAskRequest body) {
+        requireLocalRequestApi();
         return ApiResponse.ok(aiDemoService.nlAsk(
                 body == null ? null : body.text(),
                 body == null ? null : body.date(),
@@ -78,9 +85,16 @@ public class AiDemoController {
     @Operation(summary = "预置问题问答 Q1-Q4；refresh=false 且已有缓存时直接返回缓存")
     @PostMapping("/qa/ask")
     public ApiResponse<AiDemoModels.QaResponse> ask(@RequestBody(required = false) AskRequest body) {
+        requireLocalRequestApi();
         return ApiResponse.ok(aiDemoService.ask(
                 body == null ? null : body.questionId(),
                 body == null ? null : body.date(),
                 body != null && Boolean.TRUE.equals(body.refresh())));
+    }
+    private void requireLocalRequestApi() {
+        // ① 统一部署时，旧接口只提供历史缓存。
+        if (!localRequestApiEnabled) {
+            throw new ResponseStatusException(HttpStatus.GONE, "新问答请使用 /api/ai/requests");
+        }
     }
 }

@@ -194,7 +194,10 @@ public class ReportController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate referenceDate,
             @RequestParam(defaultValue = "false") boolean refresh,
             @RequestHeader HttpHeaders headers) {
-        accessGuard.requireRead(headers, "触发自动周报补跑");
+        // ① 补跑会创建或刷新任务，具备报告读权限的用户不能触发。
+        if (!accessGuard.requireRead(headers, "触发自动周报补跑").admin()) {
+            throw new BusinessException(403, "自动周报补跑仅允许管理员执行");
+        }
         if (scheduler == null) {
             throw new BusinessException("周报调度器未启用");
         }
@@ -206,8 +209,8 @@ public class ReportController {
     public ApiResponse<Map<String, Object>> config() {
         return ApiResponse.ok(Map.of(
                 "enabled", properties.isEnabled(),
-                "schedulerEnabled", properties.isSchedulerEnabled(),
                 "weeklySchedulerEnabled", properties.isWeeklySchedulerEnabled(),
+                "xxlJobEnabled", properties.isXxlJobEnabled(),
                 "weeklyCron", properties.getWeeklyCron(),
                 "metricVersion", properties.getMetricVersion(),
                 "minSample", properties.getMinSample()));

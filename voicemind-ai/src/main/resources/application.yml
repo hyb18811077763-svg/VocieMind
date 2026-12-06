@@ -48,12 +48,15 @@ eagle:
     min-delta: ${EAGLE_METRICS_MIN_DELTA:2.0}
     policy-version: ${EAGLE_METRICS_POLICY_VERSION:metric-policy-v1}
   ai:
-    deepseek-api-key: ${DEEPSEEK_API_KEY:}
-    deepseek-base-url: ${DEEPSEEK_BASE_URL:https://api.deepseek.com}
-    deepseek-model: ${DEEPSEEK_MODEL:deepseek-chat}
+    api-key: ${EAGLE_AI_API_KEY:${DEEPSEEK_API_KEY:}}
+    base-url: ${EAGLE_AI_BASE_URL:${DEEPSEEK_BASE_URL:https://api.deepseek.com}}
+    model: ${EAGLE_AI_MODEL:${DEEPSEEK_MODEL:deepseek-chat}}
+    agent-enabled: ${EAGLE_AI_AGENT_ENABLED:true}
+    model-budget-ms: ${EAGLE_AI_MODEL_BUDGET_MS:45000}
+    request-timeout-ms: ${EAGLE_AI_REQUEST_TIMEOUT_MS:55000}
+    max-tool-calls: ${EAGLE_AI_MAX_TOOL_CALLS:6}
+    max-model-calls: ${EAGLE_AI_MAX_MODEL_CALLS:12}
     v2:
       enabled: true
-      engine: harness
-      harness-enabled: true
-      route-draft-store: memory
+      draft-store: ${EAGLE_AI_DRAFT_STORE:memory}
       default-dataset-key: ${EAGLE_AI_DEFAULT_DATASET_KEY:ds:电商:demo}

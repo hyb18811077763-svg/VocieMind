@@ -35,16 +35,6 @@
     </ChartPanel>
     </div>
 
-    <!-- AI 解读：与「核查处置」并存，不改原处置流程 -->
-    <AiExplainDrawer
-      v-model="explainOpen"
-      target-type="ALERT"
-      :target-id="explainTarget.id"
-      :sku="explainTarget.sku"
-      :date="explainTarget.date"
-      :object-label="explainTarget.label"
-      @ask="onExplainAsk"
-    />
     <el-drawer v-model="visible" title="预警详情与处理轨迹" size="600px" v-loading="saving">
       <template v-if="selected.record">
         <h2>{{ selected.record.targetName }} <el-tag>{{ text(selected.record.status) }}</el-tag></h2>
@@ -100,7 +90,6 @@ import { computed, inject, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import ChartPanel from '@/components/ChartPanel.vue'
-import AiExplainDrawer from '@/components/AiExplainDrawer.vue'
 import { alertApi, warningApi, caseApi } from '@/api'
 import { formatDateTime, levelLabel, toNumber } from '@/utils/display.mjs'
 import { useAskStore } from '@/composables/useAskStore'
@@ -125,9 +114,6 @@ const error = ref('')
 const scanHint = ref('')
 const scanDate = ref('')
 const form = reactive({ operator: '', owner: '', note: '' })
-// AI 解读：独立状态，不动核查处置的 selected / visible
-const explainOpen = ref(false)
-const explainTarget = reactive({ id: null, sku: '', label: '', date: '' })
 const labels = { NEW: '待核查', PROCESSING: '处理中', RESOLVED: '已解决', DISMISSED: '误报关闭' }
 const norm = (s) => (s === 'ACK' ? 'PROCESSING' : s === 'CLOSED' ? 'RESOLVED' : s)
 const text = (s) => labels[norm(s)] || s
@@ -150,17 +136,16 @@ async function load() {
 
 function openExplain(row) {
   if (!row) return
-  explainTarget.id = row.id
-  explainTarget.sku = row.targetName || ''
-  explainTarget.label = row.targetName || ''
-  // 解读口径用触发窗口的结束日；旧记录没有窗口时退回扫描日
-  explainTarget.date = row.windowEnd || row.createdAt?.slice(0, 10) || scanDate.value || dataset.value?.defaultScanDate || ''
-  explainOpen.value = true
-}
-
-function onExplainAsk(context) {
-  explainOpen.value = false
-  askStore.openWith('', context)
+  // ① 只预填预警对象和时间。提交后由 AI 服务查询授权范围内的事实。
+  const date = row.windowEnd || row.createdAt?.slice(0, 10) || scanDate.value || dataset.value?.defaultScanDate
+  askStore.openWith('请分析该预警对象在触发日期附近的评论变化，并给出可核实的证据。', {
+    source: 'ALERT',
+    refId: String(row.id ?? ''),
+    sku: row.targetName || null,
+    datasetKey: dataset.value?.datasetKey,
+    date,
+    label: [date, row.targetName].filter(Boolean).join(' · ')
+  })
 }
 
 async function open(row) {

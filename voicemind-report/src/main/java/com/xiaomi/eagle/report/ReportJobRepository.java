@@ -72,6 +72,24 @@ public interface ReportJobRepository extends JpaRepository<ReportJob, Long> {
             + "order by j.id")
     List<Long> findDueIds(@Param("now") LocalDateTime now, Pageable pageable);
 
+    /**
+     * XXL-JOB 接管自动周报等待巡检后，本地 Worker 仅处理 PENDING 任务、非 WEEKLY 的等待任务以及租约过期的异常恢复任务，
+     * 避免本地 Worker 与 XXL-JOB {@code voicemindWeeklyReadinessJob} 双重扫描同一批 WAITING_DATA 周报。
+     */
+    @Query("select j.id from ReportJob j where "
+            + "(j.status = 'PENDING' and (j.nextAttemptAt is null or j.nextAttemptAt <= :now)) "
+            + "or (j.status = 'WAITING_DATA' and j.reportType <> 'WEEKLY' and (j.nextAttemptAt is null or j.nextAttemptAt <= :now)) "
+            + "or (j.status = 'RUNNING' and j.leaseUntil is not null and j.leaseUntil < :now) "
+            + "order by j.id")
+    List<Long> findDueIdsExcludingWeeklyWaiting(@Param("now") LocalDateTime now, Pageable pageable);
+
+    /** 专供 XXL-JOB {@code voicemindWeeklyReadinessJob} 扫描到期的 WAITING_DATA 自动周报任务。 */
+    @Query("select j.id from ReportJob j where "
+            + "j.status = 'WAITING_DATA' and j.reportType = 'WEEKLY' "
+            + "and (j.nextAttemptAt is null or j.nextAttemptAt <= :now) "
+            + "order by j.id")
+    List<Long> findDueWeeklyWaitingIds(@Param("now") LocalDateTime now, Pageable pageable);
+
     List<ReportJob> findByReportTypeAndBizDateOrderByIdAsc(String reportType, LocalDate bizDate);
 
     /** 周期幂等：同一报表类型 + 范围 + 周期只允许一个业务任务。 */

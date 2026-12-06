@@ -2,19 +2,24 @@ package com.xiaomi.eagle.report;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.agentscope.core.ReActAgent;
+import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.model.ExecutionConfig;
+import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.tool.Toolkit;
+import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
-import org.springframework.web.client.RestClient;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
 /**
- * 日报解读服务：读取冻结快照生成结构化解读；若配置 DeepSeek API Key 则调用大模型并校验 JSON，否则生成确定性摘要。
+ * 自动周报解读服务。AgentScope 读取冻结快照并生成候选 JSON，发布前由 Java 验收。
  */
 @Slf4j
 @Service
@@ -23,7 +28,6 @@ public class ReportAnalysisService {
 
     public static final String PROMPT_VERSION = "report-analysis-v1";
 
-    private final ReportProperties properties;
     private final ReportConfigService configService;
     private final ObjectMapper objectMapper;
 
@@ -43,35 +47,35 @@ public class ReportAnalysisService {
                            ReportConfig config) {
         String apiKey = configService.getDeepseekApiKey();
         if (apiKey == null || apiKey.isBlank()) {
-            return deterministicAttempt(snapshot, config);
+            return failedAttempt(config, "REPORT_MODEL_UNAVAILABLE");
         }
         try {
-            RestClient client = RestClient.builder().baseUrl(configService.getDeepseekBaseUrl()).build();
-            Map<String, Object> req = new LinkedHashMap<>();
-            req.put("model", config.modelName());
-            req.put("temperature", config.temperature());
-            req.put("max_tokens", config.maxOutputTokens());
-            req.put("response_format", Map.of("type", "json_object"));
-            req.put("messages", List.of(
-                    Map.of("role", "system", "content", config.systemPrompt()),
-                    Map.of("role", "user", "content", buildPromptInput(snapshot, previousErrors))
-            ));
-            JsonNode resp = client.post()
-                    .uri("/v1/chat/completions")
-                    .header("Authorization", "Bearer " + apiKey)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(req)
-                    .retrieve()
-                    .body(JsonNode.class);
-            String content = resp != null
-                    ? resp.path("choices").path(0).path("message").path("content").asText("")
-                    : "";
-            if (content.isBlank()) {
-                return deterministicAttempt(snapshot, config);
+            // ① 只交付冻结快照给无工具 Agent。周报任务负责有限重试和基础版降级。
+            var timeout = Duration.ofMillis(Math.max(1, config.timeoutMs()));
+            var options = GenerateOptions.builder()
+                    .temperature(config.temperature()).maxTokens(config.maxOutputTokens()).stream(false)
+                    .additionalBodyParam("response_format", Map.of("type", "json_object")).build();
+            String baseUrl = configService.getDeepseekBaseUrl().trim().replaceFirst("/+$", "").replaceFirst("/v1$", "");
+            var model = OpenAIChatModel.builder().apiKey(apiKey).modelName(config.modelName())
+                    .baseUrl(baseUrl).endpointPath("/v1/chat/completions")
+                    .stream(false).generateOptions(options).build();
+            var agent = ReActAgent.builder().name("voicemind-weekly-report")
+                    .sysPrompt(config.systemPrompt()).toolkit(new Toolkit()).model(model).maxIters(1)
+                    .generateOptions(options)
+                    .modelExecutionConfig(ExecutionConfig.builder().maxAttempts(1).timeout(timeout).build())
+                    .build();
+            var runtime = RuntimeContext.builder().sessionId(runId).build();
+            var answer = agent.call(buildPromptInput(snapshot, previousErrors), runtime).block(timeout);
+            String content = answer == null ? "" : answer.getTextContent();
+            if (content == null || content.isBlank()) {
+                return failedAttempt(config, "REPORT_MODEL_EMPTY");
             }
             JsonNode node = objectMapper.readTree(content);
             ReportModels.ReportAnalysis analysis = new ReportModels.ReportAnalysis(
                     text(node, "summary"), text(node, "trend"), risks(node), ids(node), texts(node, "suggestions"));
+            if (node == null || !node.isObject()) {
+                return failedAttempt(config, "REPORT_MODEL_INVALID_JSON");
+            }
             if (totalComments(snapshot) == 0) {
                 analysis = new ReportModels.ReportAnalysis(
                         analysis.summary().isBlank() ? "本期窗口内没有评论，未做风险与趋势判断。" : analysis.summary(),
@@ -79,39 +83,13 @@ public class ReportAnalysisService {
             }
             return new Attempt(analysis, null, config.modelName(), config.configVersion(), config.promptVersion());
         } catch (Exception e) {
-            log.warn("DeepSeek 日报解读调用失败，降级确定性摘要: {}", e.getMessage());
-            return deterministicAttempt(snapshot, config);
+            log.warn("周报解读失败 runId={} type={}", runId, e.getClass().getSimpleName());
+            return failedAttempt(config, "REPORT_MODEL_FAILED");
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private Attempt deterministicAttempt(Map<String, Object> snapshot, ReportConfig config) {
-        String factsSentence = String.valueOf(snapshot.getOrDefault("factsSentence", ""));
-        String conclusion = String.valueOf(snapshot.getOrDefault("conclusion", ""));
-        String summary = factsSentence.isBlank() ? "已完成授权区间评论口径汇总。" : factsSentence;
-        String trend = conclusion.isBlank() ? "趋势平稳，具体以统计指标为准。" : conclusion;
-        long total = totalComments(snapshot);
-        List<ReportModels.Risk> risks = new ArrayList<>();
-        List<Long> evidenceIds = new ArrayList<>();
-        Object rawEv = snapshot.get("evidence");
-        if (total > 0 && rawEv instanceof List<?> rows && !rows.isEmpty()) {
-            Object first = rows.get(0);
-            if (first instanceof Map<?, ?> m) {
-                long id = m.get("id") instanceof Number n ? n.longValue() : 0L;
-                if (id > 0) {
-                    evidenceIds.add(id);
-                }
-                Object contentObj = m.get("content");
-                String quote = contentObj == null ? "高关注负向反馈" : String.valueOf(contentObj);
-                if (quote.length() > 80) quote = quote.substring(0, 80);
-                risks.add(new ReportModels.Risk("负面反馈重点问题", quote, "HIGH"));
-            }
-        }
-        List<String> suggestions = total == 0
-                ? List.of("持续保持渠道采集中，待评论样本充足后再做风险归因。")
-                : List.of("结合高频负面标签与引用评论详情定位主要体验痛点并安排排查。");
-        return new Attempt(new ReportModels.ReportAnalysis(summary, trend, risks, evidenceIds, suggestions),
-                null, "deterministic-v21", config.configVersion(), config.promptVersion());
+    private static Attempt failedAttempt(ReportConfig config, String code) {
+        return new Attempt(null, code, config.modelName(), config.configVersion(), config.promptVersion());
     }
 
     private String buildPromptInput(Map<String, Object> snapshot, List<String> previousErrors) {

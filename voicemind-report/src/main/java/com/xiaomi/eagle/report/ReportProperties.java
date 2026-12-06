@@ -20,16 +20,16 @@ import java.util.List;
 @ConfigurationProperties(prefix = "eagle.report")
 public class ReportProperties {
 
-    /** 总开关：关闭后提交/定时都拒绝，前端回落旧入口。 */
+    /** 总开关：关闭后提交/补跑都拒绝。 */
     private boolean enabled = true;
 
-    /** 定时提交上一完整业务日；演示环境默认关闭。 */
-    private boolean schedulerEnabled = false;
+    /** 自动周报业务开关（定时触发已移交 XXL-JOB voicemindWeeklyReportJob，日报仅支持用户按需发起）。 */
+    private boolean weeklySchedulerEnabled = true;
 
-    /** 自动周报专用开关：开启后按 weeklyCron 提交上一完整自然周（周一至周日）。 */
-    private boolean weeklySchedulerEnabled = false;
+    /** XXL-JOB 执行器启用标识：开启后本地 ReportWorker 停止重复扫描 WAITING_DATA 状态的自动周报，交由 voicemindWeeklyReadinessJob 巡检。 */
+    private boolean xxlJobEnabled = false;
 
-    /** 自动周报执行 Cron（默认每周一 07:30 Asia/Shanghai）。 */
+    /** 自动周报登记参考 Cron（默认上海时区每周一 07:30，由 XXL-JOB Admin 统一调度）。 */
     private String weeklyCron = "0 30 7 ? * MON";
 
     /** 自动周报目标数据集范围（留空则沿用系统默认数据集）。 */
@@ -48,10 +48,7 @@ public class ReportProperties {
     /** 业务日期时区，统一 Asia/Shanghai。 */
     private String zone = "Asia/Shanghai";
 
-    /** 定时提交表达式（Asia/Shanghai）。 */
-    private String dailyCron = "0 0 7 * * *";
-
-    /** 工作线程扫描间隔。 */
+    /** 工作线程扫描间隔（处理 PENDING 任务与超时租约恢复）。 */
     private long tickMs = 15_000L;
 
     /** 数据未就绪时的重查间隔。 */

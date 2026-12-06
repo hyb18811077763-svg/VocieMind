@@ -13,7 +13,7 @@ import java.util.Set;
  * - 简单确定性指标/单日概览 -> T1_DIRECT（0 Subagent 模型调用）
  * - 单一专业维度（趋势/差评原因/排行/对比/评论） -> T2_SINGLE_EXPERT
  * - 条件联合归因（TREND_THEN_REASONS）或多角度深度研判 -> T3_MULTI_EXPERT
- * - 按需生成日报 -> 开放 ACTION_AGENT 与写权限
+ * - 按需生成日报先给只读计划，发布前由 G2 重验并追加写权限
  */
 public final class RoutePlanPlanner {
 
@@ -37,13 +37,12 @@ public final class RoutePlanPlanner {
         String question = pinned.intent() == null ? "" : pinned.intent().question();
 
         if (onDemandReportIntent) {
-            Set<ExpertRole> experts = Set.of(ExpertRole.DATA_AGENT, ExpertRole.EVIDENCE_AGENT, ExpertRole.ACTION_AGENT);
+            Set<ExpertRole> experts = Set.of(ExpertRole.DATA_AGENT, ExpertRole.EVIDENCE_AGENT);
             Set<String> tools = new LinkedHashSet<>();
             tools.addAll(DATA_TOOLS);
             tools.addAll(EVIDENCE_TOOLS);
-            tools.addAll(ACTION_TOOLS);
-            return new RoutePlan(1, ExecutionMode.T2_SINGLE_EXPERT, experts, tools,
-                    true, true, pinned, budget, "G2_APPROVED_ON_DEMAND_REPORT");
+            return new RoutePlan(1, ExecutionMode.T3_MULTI_EXPERT, experts, tools,
+                    false, true, pinned, budget, "G2_APPROVED_ON_DEMAND_REPORT_READ");
         }
 
         if ("TREND_THEN_REASONS".equals(task) || isComplexInvestigation(question)) {

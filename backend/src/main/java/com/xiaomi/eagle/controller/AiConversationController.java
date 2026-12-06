@@ -1,7 +1,6 @@
 package com.xiaomi.eagle.controller;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.xiaomi.eagle.ai.AiDemoModels;
 import com.xiaomi.eagle.ai.migratedchat.MigratedChatGateway;
 import com.xiaomi.eagle.ai.AiDemoService;
 import com.xiaomi.eagle.ai.agentscope.AiRunContext;
@@ -18,6 +17,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -64,17 +64,17 @@ public class AiConversationController {
 
     private final AiConversationService conversationService;
     private final AiActiveRunRegistry registry;
-    private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
+    @Value("${eagle.ai.v2.local-request-api-enabled:true}")
+    private boolean localRequestApiEnabled = true;
+
     private final com.xiaomi.eagle.ai.v2.AiRequestService aiRequestService;
     private final com.xiaomi.eagle.ai.v2.spring.AiRequestSseSupport sseSupport;
 
     public AiConversationController(AiConversationService conversationService, AiActiveRunRegistry registry,
-                                    com.fasterxml.jackson.databind.ObjectMapper objectMapper,
                                     com.xiaomi.eagle.ai.v2.AiRequestService aiRequestService,
                                     com.xiaomi.eagle.ai.v2.spring.AiRequestSseSupport sseSupport) {
         this.conversationService = conversationService;
         this.registry = registry;
-        this.objectMapper = objectMapper;
         this.aiRequestService = aiRequestService;
         this.sseSupport = sseSupport;
     }
@@ -172,6 +172,10 @@ public class AiConversationController {
     public SseEmitter stream(@PathVariable String id,
                              @RequestBody AiConversationModels.SendMessage body,
                              HttpServletRequest request) {
+        // ① 独立 AI 部署时，新问答统一从 AI 服务的入口提交。
+        if (!localRequestApiEnabled) {
+            throw new ResponseStatusException(HttpStatus.GONE, "新问答请使用 /api/ai/requests");
+        }
         String owner = owner(request);
         conversationService.require(owner, id);
         if (body == null || body.requestId() == null || body.requestId().isBlank()) {
@@ -217,18 +221,6 @@ public class AiConversationController {
             extra.put("elapsedMs", snapshot.elapsedMs());
         }
         return extra;
-    }
-
-
-    private AiDemoModels.AskContext toContext(JsonNode node) {
-        if (node == null || node.isNull()) {
-            return null;
-        }
-        try {
-            return objectMapper.treeToValue(node, AiDemoModels.AskContext.class);
-        } catch (Exception e) {
-            return null;
-        }
     }
 
     private String owner(HttpServletRequest request) {

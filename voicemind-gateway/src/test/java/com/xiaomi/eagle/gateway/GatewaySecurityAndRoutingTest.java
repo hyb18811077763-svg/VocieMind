@@ -28,6 +28,7 @@ class GatewaySecurityAndRoutingTest {
 
     private static HttpServer aiServer;
     private static HttpServer reportServer;
+    private static HttpServer notificationServer;
     private static HttpServer analyticsServer;
     private static HttpServer backendServer;
     private static final Map<String, Map<String, String>> LAST_HEADERS = new ConcurrentHashMap<>();
@@ -36,11 +37,13 @@ class GatewaySecurityAndRoutingTest {
     static void registerUpstreams(DynamicPropertyRegistry registry) throws IOException {
         aiServer = startUpstream("ai");
         reportServer = startUpstream("report");
+        notificationServer = startUpstream("notification");
         analyticsServer = startUpstream("analytics");
         backendServer = startUpstream("backend");
 
         registry.add("VOICEMIND_AI_URI", () -> "http://127.0.0.1:" + aiServer.getAddress().getPort());
         registry.add("VOICEMIND_REPORT_URI", () -> "http://127.0.0.1:" + reportServer.getAddress().getPort());
+        registry.add("VOICEMIND_NOTIFICATION_URI", () -> "http://127.0.0.1:" + notificationServer.getAddress().getPort());
         registry.add("VOICEMIND_ANALYTICS_URI", () -> "http://127.0.0.1:" + analyticsServer.getAddress().getPort());
         registry.add("VOICEMIND_BACKEND_URI", () -> "http://127.0.0.1:" + backendServer.getAddress().getPort());
     }
@@ -71,6 +74,7 @@ class GatewaySecurityAndRoutingTest {
     static void tearDown() {
         if (aiServer != null) aiServer.stop(0);
         if (reportServer != null) reportServer.stop(0);
+        if (notificationServer != null) notificationServer.stop(0);
         if (analyticsServer != null) analyticsServer.stop(0);
         if (backendServer != null) backendServer.stop(0);
     }
@@ -105,7 +109,7 @@ class GatewaySecurityAndRoutingTest {
                 "test-gateway-secret-20261206", "alice", verified, traceId, System.currentTimeMillis()))
                 .isTrue();
 
-        // 2) Report & Notifications routes -> report upstream
+        // 2) Report route -> report upstream; Notifications route -> independent notification upstream
         webTestClient.get().uri("/api/reports/list")
                 .exchange()
                 .expectStatus().isOk()
@@ -116,7 +120,7 @@ class GatewaySecurityAndRoutingTest {
                 .exchange()
                 .expectStatus().isOk()
                 .expectBody()
-                .jsonPath("$.upstream").isEqualTo("report");
+                .jsonPath("$.upstream").isEqualTo("notification");
 
         webTestClient.get().uri("/api/ai/report-records")
                 .exchange()

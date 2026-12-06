@@ -89,6 +89,7 @@ public class AiRequestService {
      */
     public AiV2Models.Submission submit(String ownerHash, AiV2Models.SubmitCommand command) {
         validate(ownerHash, command);
+        // ① G1 以提交内容摘要识别同一请求的幂等重试。
         String digest = AiV2Exception.digest(command);
 
         Optional<AiRequestRecord> existing = store.findByOwnerAndRequestId(ownerHash, command.requestId());
@@ -100,6 +101,7 @@ public class AiRequestService {
         // G2 授权预检：数据集越权必须立刻 403（BusinessException 直接冒泡）。
         String datasetKey = routeGate.authorizeOnly(intent);
 
+        // ② 按会话限制并行提交，避免两个请求同时改写会话上下文。
         if (!sessionGate.acquire(ownerHash, command.sessionId(), command.requestId())) {
             throw AiV2Exception.conflict("SESSION_BUSY", "该会话已有进行中的请求，请先等待或取消");
         }
@@ -123,6 +125,7 @@ public class AiRequestService {
 
             AiConfigPinner.Pinned pinned = pinner.pin();
             AiRequestRecord record = newRecord(ownerHash, command, digest, resolvedIntent, claimed, pinned);
+            // ③ 先落库，再提交给异步执行器。
             record = store.insert(record);
             inserted = true;
             try {

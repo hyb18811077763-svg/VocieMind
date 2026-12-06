@@ -1,0 +1,30 @@
+server:
+  port: 8086
+
+spring:
+  application:
+    name: voicemind-spark-executor
+  datasource:
+    url: ${VOICEMIND_SPARK_DB_URL:jdbc:h2:mem:spark_exec_db;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1}
+    driver-class-name: ${VOICEMIND_SPARK_DB_DRIVER:org.h2.Driver}
+    username: ${VOICEMIND_SPARK_DB_USER:sa}
+    password: ${VOICEMIND_SPARK_DB_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: ${VOICEMIND_SPARK_DDL_AUTO:update}
+    open-in-view: false
+
+voicemind:
+  spark:
+    script-path: ${VOICEMIND_SPARK_SCRIPT_PATH:./spark-governance/run-governance.sh}
+    timeout-seconds: ${VOICEMIND_SPARK_TIMEOUT_SECONDS:300}
+    lease-seconds: ${VOICEMIND_SPARK_LEASE_SECONDS:360}
+    probe-mysql-archives: ${VOICEMIND_SPARK_PROBE_MYSQL_ARCHIVES:true}
+  xxljob:
+    enabled: ${VOICEMIND_SPARK_XXLJOB_ENABLED:false}
+    admin-addresses: ${VOICEMIND_XXLJOB_ADMIN_ADDRESSES:http://127.0.0.1:18088/xxl-job-admin}
+    access-token: ${VOICEMIND_XXLJOB_ACCESS_TOKEN:voicemind-xxl-token-20261206}
+    appname: ${VOICEMIND_SPARK_XXLJOB_APPNAME:voicemind-spark-executor}
+    address: ${VOICEMIND_SPARK_XXLJOB_ADDRESS:http://host.docker.internal:9993/}
+    port: ${VOICEMIND_SPARK_XXLJOB_PORT:9993}
+    log-path: ${VOICEMIND_SPARK_XXLJOB_LOG_PATH:/tmp/voicemind-logs/xxl-job/spark}

@@ -42,6 +42,11 @@ public final class AiExecutionState {
     private final Set<String> evidenceIds = Collections.synchronizedSet(new LinkedHashSet<>());
     private final List<Map<String, Object>> negativeTags = Collections.synchronizedList(new ArrayList<>());
     private final List<Map<String, Object>> rankingRows = Collections.synchronizedList(new ArrayList<>());
+    private final List<com.xiaomi.eagle.ai.v2.harness.ResultRegistry.DelegationRecord> delegations =
+            Collections.synchronizedList(new ArrayList<>());
+    private final Set<com.xiaomi.eagle.ai.v2.harness.ExpertRole> delegatedRoles =
+            Collections.synchronizedSet(new LinkedHashSet<>());
+    private final Set<String> spawnedAgentIds = Collections.synchronizedSet(new LinkedHashSet<>());
     private final AtomicBoolean trendCompleted = new AtomicBoolean(false);
     private final AtomicBoolean usedL6Direct = new AtomicBoolean(false);
 
@@ -207,6 +212,37 @@ public final class AiExecutionState {
     public void pinRoutePlan(com.xiaomi.eagle.ai.v2.harness.RoutePlan plan) {
         if (plan != null) {
             this.approvedRoutePlan = plan;
+        }
+    }
+
+    public void recordDelegation(com.xiaomi.eagle.ai.v2.harness.ResultRegistry.DelegationRecord rec) {
+        if (rec == null) {
+            return;
+        }
+        delegations.add(rec);
+        if (rec.allowed() && rec.role() != null) {
+            delegatedRoles.add(rec.role());
+            if ("agent_spawn".equals(rec.action()) && rec.agentId() != null && !rec.agentId().isBlank()) {
+                spawnedAgentIds.add(rec.agentId().trim());
+            }
+        }
+    }
+
+    public List<com.xiaomi.eagle.ai.v2.harness.ResultRegistry.DelegationRecord> delegations() {
+        synchronized (delegations) {
+            return List.copyOf(delegations);
+        }
+    }
+
+    public Set<com.xiaomi.eagle.ai.v2.harness.ExpertRole> delegatedRoles() {
+        synchronized (delegatedRoles) {
+            return Set.copyOf(delegatedRoles);
+        }
+    }
+
+    public Set<String> spawnedAgentIds() {
+        synchronized (spawnedAgentIds) {
+            return Set.copyOf(spawnedAgentIds);
         }
     }
 
@@ -378,6 +414,7 @@ public final class AiExecutionState {
         map.put("sourceDataVersion", sourceDataVersion);
         map.put("resultVersion", resultVersion);
         map.put("planVersion", approvedRoutePlan == null ? null : approvedRoutePlan.planVersion());
+        map.put("delegations", delegations());
         return map;
     }
 }

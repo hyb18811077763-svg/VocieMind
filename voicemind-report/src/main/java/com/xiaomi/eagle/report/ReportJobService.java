@@ -388,14 +388,22 @@ public class ReportJobService {
 
     // ---------------------------------------------------------------- 执行
 
-    /** 扫描到期任务并逐个执行。 */
+    /**
+     * 扫描到期任务并逐个执行：
+     * 当启用 XXL-JOB 执行器时，WAITING_DATA 状态的自动周报交由 {@link #pollWaitingWeeklyJobs()} 专属巡检，
+     * 本地 Worker 只负责 PENDING 普通执行与超时 RUNNING 租约恢复，彻底杜绝双入口并发巡检同一等待周报。
+     */
     public int runDue() {
-        List<Long> ids = jobRepository.findDueIds(LocalDateTime.now(), PageRequest.of(0, 10));
+        LocalDateTime now = LocalDateTime.now();
+        List<Long> ids = properties.isXxlJobEnabled()
+                ? jobRepository.findDueIdsExcludingWeeklyWaiting(now, PageRequest.of(0, 10))
+                : jobRepository.findDueIds(now, PageRequest.of(0, 10));
         int ran = 0;
         for (Long id : ids) {
             try {
-                runOne(id);
-                ran++;
+                if (runOne(id)) {
+                    ran++;
+                }
             } catch (RuntimeException e) {
                 log.warn("report job {} failed unexpectedly: {}", id, e.getMessage());
             }
@@ -404,12 +412,30 @@ public class ReportJobService {
     }
 
     /**
+     * 专供 XXL-JOB {@code voicemindWeeklyReadinessJob} 驱动 WAITING_DATA 周报的数据就绪复查：
+     * 复用既有就绪规则、条件 UPDATE 领取租约与最迟等待截止时间（超限转 FAILED）。
+     */
+    public int pollWaitingWeeklyJobs() {
+        List<Long> waitingIds = jobRepository.findDueWeeklyWaitingIds(LocalDateTime.now(), PageRequest.of(0, 20));
+        int processed = 0;
+        for (Long id : waitingIds) {
+            try {
+                runOne(id);
+                processed++;
+            } catch (RuntimeException e) {
+                log.warn("weekly readiness poll job {} failed: {}", id, e.getMessage());
+            }
+        }
+        return processed;
+    }
+
+    /**
      * 领取并执行一个任务。返回 false 表示没领到（被别的执行者拿走了）。
      */
     public boolean runOne(Long jobId) {
         String owner = instanceId + "/" + Thread.currentThread().getName();
         LocalDateTime now = LocalDateTime.now();
-        // 就绪预检放在领取之前：RUNNING 只能代表「真的在跑」。
+        // ① 就绪预检放在领取之前：RUNNING 只能代表「真的在跑」。
         // 之前是先 claim→RUNNING 再查就绪，前端会看到一条一直 RUNNING 的任务卡在 IMPORT_BATCH，
         // 分不清是「在跑」还是「在等数据」。
         ReportJob pending = jobRepository.findById(jobId).orElse(null);
@@ -429,6 +455,7 @@ public class ReportJobService {
             waitingBeforeClaim(pending, precheck);
             return false;
         }
+        // ② 使用数据库条件更新领取任务租约。
         int claimed = jobRepository.claim(jobId, owner, now.plusSeconds(properties.getLeaseSeconds()), now);
         if (claimed == 0) {
             return false;
@@ -523,6 +550,7 @@ public class ReportJobService {
             return;
         }
 
+        // ① 冻结取数结果、范围凭据和本轮配置。
         run.setStage(ReportModels.STAGE_SNAPSHOT);
         stage(job.getId(), ReportModels.STAGE_SNAPSHOT);
         Map<String, Object> metrics;
@@ -547,6 +575,7 @@ public class ReportJobService {
         jobRepository.freezeAiConfig(job.getId(), owner, json(config), config.configVersion(),
                 LocalDateTime.now());
 
+        // ② 在有限重试预算内生成解读，交给 Java 验收。
         run.setStage(ReportModels.STAGE_ANALYZING);
         stage(job.getId(), ReportModels.STAGE_ANALYZING);
         ReportModels.ReportAnalysis accepted = null;
@@ -639,7 +668,7 @@ public class ReportJobService {
         }
         stage(job.getId(), ReportModels.STAGE_PUBLISHING);
 
-        // 复验范围修订：分析可能跑了几分钟，期间数据版本变了这轮就作废，绝不用旧数发新报告
+        // ③ 复验范围修订：分析可能跑了几分钟，期间数据版本变了这轮就作废，绝不用旧数发新报告
         ReportModels.Readiness recheck = readinessService.check(scope);
         if (!recheck.ready()) {
             waiting(job, run, owner, recheck);
@@ -679,6 +708,7 @@ public class ReportJobService {
             return;
         }
 
+        // ④ 发布服务提交正式版本与通知 Outbox，成功后再处理旧版本租约。
         Long previousVersionId = job.getCurrentVersionId();
         ReportAnalysisAttempt info = lastAttempt;
         ReportVersion version = publicationV2.publish(job, owner, run, snapshot, mode, versionPayload,

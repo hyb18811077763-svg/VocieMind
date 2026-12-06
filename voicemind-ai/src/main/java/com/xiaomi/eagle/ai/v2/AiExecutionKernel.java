@@ -38,10 +38,10 @@ public class AiExecutionKernel {
 
     private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules();
 
-    private static final long DEFAULT_MODEL_BUDGET_MS = 20_000L;
-    private static final long DEFAULT_REQUEST_BUDGET_MS = 25_000L;
-    private static final int DEFAULT_MAX_TOOLS = 3;
-    private static final int DEFAULT_MAX_MODELS = 4;
+    private static final long DEFAULT_MODEL_BUDGET_MS = 45_000L;
+    private static final long DEFAULT_REQUEST_BUDGET_MS = 55_000L;
+    private static final int DEFAULT_MAX_TOOLS = 6;
+    private static final int DEFAULT_MAX_MODELS = 12;
 
     private final AiRequestStore store;
     private final AiEventJournal journal;
@@ -207,6 +207,7 @@ public class AiExecutionKernel {
             }
         }
 
+        // ① G2 核定本轮数据集、商品和日期，范围未确定时返回补参。
         AiV2Models.RouteGateResult gate = routeGate.pin(intent, record.getRequestId());
         if (!gate.ok()) {
             if (gate.clarification()) {
@@ -229,7 +230,7 @@ public class AiExecutionKernel {
         if (route.pinnedContext()) {
             boolean reportIntent = com.xiaomi.eagle.ai.v2.harness.RoutePlanPlanner.isReportIntent(record.getQuestion());
             com.xiaomi.eagle.ai.v2.harness.ExecutionBudget sharedBudget =
-                    new com.xiaomi.eagle.ai.v2.harness.ExecutionBudget(context, 2, 2);
+                    new com.xiaomi.eagle.ai.v2.harness.ExecutionBudget(context, 2, 3);
             approvedPlan = routeGate.approvePlan(route, sharedBudget, reportIntent);
             state.pinRoutePlan(approvedPlan);
         }
@@ -240,7 +241,7 @@ public class AiExecutionKernel {
             return;
         }
 
-        // 把 G2 冻结的 PinnedRoute 与不可变执行计划 RoutePlan 一起交给引擎（阶段 II 受控编排）
+        // ② 引擎按 G2 执行计划分流，所有业务工具都经过 G3。
         AiV2Models.EngineRequest request = new AiV2Models.EngineRequest(record.getRequestId(),
                 record.getOwnerHash(), record.getSessionId(), record.getQuestion(),
                 parseDate(record.getBusinessDate()), record.getContextJson(), history,
@@ -275,6 +276,7 @@ public class AiExecutionKernel {
             AiV2Models.NarrativeDraft rebuilt = AnswerGate.rebuild(facts);
             answer = answer.withNarrative(rebuilt).withAnswer(l6OnlyAnswer(facts, rebuilt));
         }
+        // ③ G4 对照可信指标和证据验收正文，失败时进入修正或降级。
         AiV2Models.GateReport report = answerGate.check(route, facts, answer.narrative());
         boolean corrected = false;
         for (int i = 0; i < maxCorrections && !report.passed(); i++) {
@@ -361,6 +363,7 @@ public class AiExecutionKernel {
                     answer.narrative().conclusion(), facts, null);
         }
 
+        // ④ 先持久化终态，再发送 SSE 完成事件，支持断线后查询结果。
         Map<String, Object> payload = successPayload(record, answer, facts, report, corrected, degraded,
                 context, state);
         boolean written = sink.complete(record, payload, textOf(answer), extraOf(answer, context, state));
@@ -649,6 +652,7 @@ public class AiExecutionKernel {
         payload.put("configVersion", record.getSnapshotVersion());
         payload.put("planVersion", state == null || state.approvedRoutePlan() == null
                 ? null : state.approvedRoutePlan().planVersion());
+        payload.put("delegations", state == null ? List.of() : state.delegations());
         payload.put("dataVersion", state == null ? null : state.sourceDataVersion());
         payload.put("resultVersion", facts != null && facts.resultVersion() != null
                 ? facts.resultVersion() : (state == null ? null : state.resultVersion()));
@@ -854,14 +858,19 @@ public class AiExecutionKernel {
             AiV2Models.TrustedFacts facts,
             AiRunContext context,
             AiExecutionState state) {
-        routeGate.authorizeOnly(route.intent());
-        com.xiaomi.eagle.ai.v2.harness.RoutePlan writePlan = state == null ? null : state.approvedRoutePlan();
-        if (writePlan == null || !writePlan.writeAuthorized()
-                || !writePlan.allowsExpert(com.xiaomi.eagle.ai.v2.harness.ExpertRole.ACTION_AGENT)
-                || !writePlan.allowsTool("save_on_demand_report")) {
+        var readPlan = state == null ? null : state.approvedRoutePlan();
+        if (readPlan == null || !readPlan.onDemandReportIntent()) {
             throw new com.xiaomi.eagle.common.BusinessException(403,
-                    "WRITE_NOT_AUTHORIZED: 当前 G2 执行计划未授权按需报告写操作");
+                    "WRITE_NOT_AUTHORIZED: 当前 G2 执行计划未授权按需报告");
         }
+        // ① G4 通过后重新核对原范围，只追加本次正式保存需要的写权限。
+        var writePlan = routeGate.upgradePlan(readPlan,
+                Set.of(com.xiaomi.eagle.ai.v2.harness.ExpertRole.ACTION_AGENT),
+                Set.of("save_on_demand_report"), true, "G2_APPROVED_REPORT_WRITE_AFTER_G4");
+        state.pinRoutePlan(writePlan);
+        context.emit("route_plan_upgraded", Map.of(
+                "previousPlanVersion", readPlan.planVersion(), "planVersion", writePlan.planVersion(),
+                "reason", writePlan.reason()));
         if (remoteAnalyticsPort == null) {
             throw new IllegalStateException("SNAPSHOT_FREEZE_FAILED: 缺少 RemoteAnalyticsPort，无法冻结 Analytics DataSnapshot");
         }
@@ -958,6 +967,7 @@ public class AiExecutionKernel {
                         pending.scopeKey(),
                         pending.datasetKey(),
                         pending.sku(),
+                        route.skus(),
                         snapId,
                         snapDigest,
                         pending.headline(),
@@ -986,7 +996,6 @@ public class AiExecutionKernel {
                         writePlan, g3Session, new com.xiaomi.eagle.ai.v2.harness.ResultRegistry(), MAPPER);
         com.xiaomi.eagle.ai.v2.harness.ActionExpertToolbox actionBox =
                 new com.xiaomi.eagle.ai.v2.harness.ActionExpertToolbox(g3, onDemandReportPort);
-        actionBox.saveOnDemandReport(finalReq.idempotencyKey(), finalReq.headline());
         com.xiaomi.eagle.contract.api.ReportContractDtos.OnDemandReportResponse saved = actionBox.executeSave(finalReq);
         if (saved == null || saved.versionId() == null) {
             throw new IllegalStateException("ReportService 未返回有效正式报告版本 ID");

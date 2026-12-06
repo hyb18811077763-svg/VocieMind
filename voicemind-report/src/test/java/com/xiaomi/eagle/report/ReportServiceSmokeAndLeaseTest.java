@@ -11,8 +11,6 @@ import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.PolicyVerdictView;
 import com.xiaomi.eagle.contract.api.AnalyticsContractDtos.SnapshotLeaseResponse;
 import com.xiaomi.eagle.contract.api.ProductContractDtos.ScopeTokenResponse;
 import com.xiaomi.eagle.contract.api.ReportContractDtos.OnDemandReportRequest;
-import com.xiaomi.eagle.contract.event.EventEnvelope;
-import com.xiaomi.eagle.contract.event.ReportPublishedEvent;
 import org.junit.jupiter.api.Test;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,7 +46,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = {
-        "eagle.report.scheduler-enabled=false",
+        "eagle.report.weekly-scheduler-enabled=false",
         "eagle.report.worker-enabled=false",
         "eagle.report.outbox.enabled=false",
         "eagle.report.inbox-consumer.enabled=false",
@@ -70,9 +68,6 @@ class ReportServiceSmokeAndLeaseTest {
     private ReportOutboxRepository outboxRepository;
 
     @Autowired
-    private ReportInboxService inboxService;
-
-    @Autowired
     private ReportJobService jobService;
 
     @Autowired
@@ -86,6 +81,9 @@ class ReportServiceSmokeAndLeaseTest {
 
     @Autowired
     private ReportWorker reportWorker;
+
+    @Autowired
+    private ReportXxlJobHandlers xxlJobHandlers;
 
     @MockitoBean
     private ProductAuthRemoteClient authClient;
@@ -163,6 +161,12 @@ class ReportServiceSmokeAndLeaseTest {
     }
 
     @Test
+    void weeklyCatchUpRejectsCallerWithoutAdminWriteAuthority() throws Exception {
+        mockMvc.perform(post("/api/ai/report-jobs/weekly/catch-up").header("X-User", "analyst"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     void onDemandEnforcesSnapshotDigestScopeAndPublishesIdempotentlyAfterRecovery() throws Exception {
         long outboxBefore = outboxRepository.count();
         when(authClient.issueScopeToken(anyString(), anyString(), anyList(), anyBoolean(), anyList()))
@@ -177,6 +181,14 @@ class ReportServiceSmokeAndLeaseTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(mapper.writeValueAsString(missingSnap)))
                 .andExpect(status().is4xxClientError());
+        assertThat(outboxRepository.count()).isEqualTo(outboxBefore);
+
+        // ② 调用方不能通过兼容标记跳过新报告的快照要求。
+        var bypass = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.valueToTree(missingSnap);
+        bypass.put("requireAnalyticsSnapshot", false);
+        mockMvc.perform(post("/internal/v1/reports/on-demand")
+                        .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(bypass)))
+                .andExpect(status().isBadRequest());
         assertThat(outboxRepository.count()).isEqualTo(outboxBefore);
 
         // 2) 摘要不一致 -> 409 拒绝，0 Outbox
@@ -409,31 +421,83 @@ class ReportServiceSmokeAndLeaseTest {
     }
 
     @Test
-    void rabbitInboxDeduplicatesAndMarksReadViaHttp() throws Exception {
-        EventEnvelope<ReportPublishedEvent> env = new EventEnvelope<>(
-                "evt-report-smoke-999", "REPORT_PUBLISHED", 1, Instant.now(), "t-1",
-                "88", 1L,
-                new ReportPublishedEvent(88L, 8801L, "WEEKLY", "FULL",
-                        "ds:电商:demo|sku:P0001", Instant.now(), "2026-11-15", "周报标题"));
+    void onDemandReportVerifiesMultiSkuAllProductsAndEmptyPlatformSnapshotSemantics() throws Exception {
+        long outboxBefore = outboxRepository.count();
+        when(authClient.issueScopeToken(anyString(), anyString(), anyList(), anyBoolean(), anyList()))
+                .thenReturn(new ScopeTokenResponse("tok-multi", "sr-multi", 1L, 9999999999L, 9999999999L));
 
-        boolean first = inboxService.processPublishedEvent(env, List.of("alice"));
-        boolean duplicate = inboxService.processPublishedEvent(env, List.of("alice"));
-        assertThat(first).isTrue();
-        assertThat(duplicate).isFalse();
+        // 1) 全盘报告（sku=null, skus=[]）试图引用单品快照（skus=["P0001"]）-> 409 拒绝
+        when(analyticsClient.getSnapshot(eq("tok-multi"), eq("ds-single-only")))
+                .thenReturn(new DataSnapshotView(
+                        "ds-single-only", "ds:电商:demo", List.of("P0001"), List.of(),
+                        LocalDate.of(2026, 11, 15), LocalDate.of(2026, 11, 16),
+                        "l6-metric-contract-v3", "metric-policy-v1", "sdv-1", "rv-1",
+                        "dig-single", "sh-single", Map.of("T", 30), List.of(), List.of(), List.of(),
+                        "2026-12-06T10:00:00", "2027-01-12T10:00:00"));
+        OnDemandReportRequest allReportWithSingleSnap = new OnDemandReportRequest(
+                "idem-all-vs-single", "sess-s", "req-s1", "analyst", "DAILY", LocalDate.of(2026, 11, 15),
+                "ds:电商:demo", "ds:电商:demo", null, List.of(), "ds-single-only", "dig-single",
+                "全盘日报", "事实", "结论", Map.of("T", 30), List.of(), List.of(), List.of(), List.of(), List.of(),
+                null, "sdv-1", "rv-1", "l6-metric-contract-v3",
+                LocalDate.of(2026, 11, 15), LocalDate.of(2026, 11, 15), List.of(), Boolean.TRUE);
+        mockMvc.perform(post("/internal/v1/reports/on-demand")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(allReportWithSingleSnap)))
+                .andExpect(status().isConflict());
 
-        mockMvc.perform(get("/api/notifications/inbox/unread-count").header("X-User", "alice"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.unreadCount").value(1));
+        // 2) 空平台筛选报告（platforms=[]，代表全平台范围）试图引用单平台快照（platforms=["京东"]）-> 409 拒绝
+        when(analyticsClient.getSnapshot(eq("tok-multi"), eq("ds-jd-only")))
+                .thenReturn(new DataSnapshotView(
+                        "ds-jd-only", "ds:电商:demo", List.of("P0001", "P0002"), List.of("京东"),
+                        LocalDate.of(2026, 11, 15), LocalDate.of(2026, 11, 16),
+                        "l6-metric-contract-v3", "metric-policy-v1", "sdv-2", "rv-2",
+                        "dig-jd", "sh-jd", Map.of("T", 25), List.of(), List.of(), List.of(),
+                        "2026-12-06T10:00:00", "2027-01-12T10:00:00"));
+        OnDemandReportRequest emptyPlatReportWithFilteredSnap = new OnDemandReportRequest(
+                "idem-allplat-vs-jd", "sess-s", "req-s2", "analyst", "DAILY", LocalDate.of(2026, 11, 15),
+                "ds:电商:demo|skus:P0001,P0002", "ds:电商:demo", "P0001,P0002", List.of("P0002", "P0001"),
+                "ds-jd-only", "dig-jd",
+                "多品日报", "事实", "结论", Map.of("T", 25), List.of(), List.of(), List.of(), List.of(), List.of(),
+                null, "sdv-2", "rv-2", "l6-metric-contract-v3",
+                LocalDate.of(2026, 11, 15), LocalDate.of(2026, 11, 15), List.of(), Boolean.TRUE);
+        mockMvc.perform(post("/internal/v1/reports/on-demand")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(mapper.writeValueAsString(emptyPlatReportWithFilteredSnap)))
+                .andExpect(status().isConflict());
+        assertThat(outboxRepository.count()).isEqualTo(outboxBefore);
+    }
 
-        mockMvc.perform(get("/api/notifications/inbox").header("X-User", "alice"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[0].reportVersionId").value(8801));
+    @Test
+    void xxlJobReadinessExclusivelyPollsWaitingWeeklyJobsWithoutWorkerDualScan() {
+        when(authClient.issueScopeToken(anyString(), anyString(), anyList(), anyBoolean()))
+                .thenReturn(new ScopeTokenResponse("tok-xxl-w", "sr-w", 1L, 9999999999L, 9999999999L));
+        // 先让 readiness 返回未就绪，使得周报进入 WAITING_DATA 状态
+        when(analyticsClient.readiness(eq("tok-xxl-w"), any()))
+                .thenReturn(new AnalyticsReadinessResponse(false, "DATA_MISSING", "not ready", false, null,
+                        "ds:电商:demo", "ds:电商:demo|sku:P0009",
+                        LocalDate.of(2026, 11, 24), LocalDate.of(2026, 12, 1), 0L, 0));
 
-        mockMvc.perform(post("/api/notifications/inbox/read-all").header("X-User", "alice"))
-                .andExpect(status().isOk());
+        ReportModels.ProgressView submitted = jobService.submit(
+                "WEEKLY", LocalDate.of(2026, 11, 30), "P0009", false, "ds:电商:demo|sku:P0009");
+        jobService.runOne(submitted.getJobId());
+        ReportJob waiting = jobRepository.findById(submitted.getJobId()).orElseThrow();
+        assertThat(waiting.getStatus()).isEqualTo(ReportModels.WAITING_DATA);
+        waiting.setNextAttemptAt(LocalDateTime.now().minusSeconds(2));
+        jobRepository.saveAndFlush(waiting);
 
-        mockMvc.perform(get("/api/notifications/inbox/unread-count").header("X-User", "alice"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.unreadCount").value(0));
+        boolean prevFlag = reportProperties.isXxlJobEnabled();
+        try {
+            reportProperties.setXxlJobEnabled(true);
+            // 开启 XXL-JOB 接管后，本地 Worker 的 runDue() 不再重复复查 WAITING_DATA 状态的自动周报
+            int workerRan = jobService.runDue();
+            assertThat(workerRan).isZero();
+            assertThat(jobRepository.findById(submitted.getJobId()).orElseThrow().getWaitChecks()).isEqualTo(1);
+
+            // 由 XXL-JOB voicemindWeeklyReadinessJob 巡检入口推进复查，waitChecks 递增为 2
+            xxlJobHandlers.voicemindWeeklyReadinessJob();
+            assertThat(jobRepository.findById(submitted.getJobId()).orElseThrow().getWaitChecks()).isEqualTo(2);
+        } finally {
+            reportProperties.setXxlJobEnabled(prevFlag);
+        }
     }
 }

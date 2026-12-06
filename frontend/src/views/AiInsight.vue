@@ -815,18 +815,13 @@ function onDateChange() {
   loadWeeklyReadiness()
 }
 
-/** 预置问题：先 GET 缓存，没有才 POST 生成；Q3 的日期由后端固定。 */
-async function chooseQa(id, { silent = false } = {}) {
+/** ① 读取预置问题的历史缓存。新问题走 AI 分析师。 */
+async function chooseQa(id) {
   if (!id || !date.value) return
   qaId.value = id
   qaLoading.value = true
   try {
-    let data = await aiApi.getQa({ questionId: id, date: date.value })
-    if (!data && !silent) {
-      data = await aiApi.ask({ questionId: id, date: date.value })
-      await loadDates()
-    }
-    qa.value = data
+    qa.value = await aiApi.getQa({ questionId: id, date: date.value })
   } catch (e) {
     qa.value = null
     error.value = e.message || '读取问答缓存失败。'
@@ -842,7 +837,7 @@ async function chooseQa(id, { silent = false } = {}) {
 async function defaultQa() {
   const wanted = String(route.query.question || '').toUpperCase()
   if (PRESETS.some((p) => p.id === wanted)) {
-    if (qaId.value !== wanted || !qa.value) await chooseQa(wanted, { silent: true })
+    if (qaId.value !== wanted || !qa.value) await chooseQa(wanted)
     return
   }
   if (qaId.value && qa.value) return
