@@ -33,6 +33,7 @@ import static org.mockito.Mockito.reset;
  */
 @SpringBootTest(properties = {
         "eagle.collect.v3.enabled=true",
+        "eagle.mq.collect.transport=rocketmq",
         "eagle.collect.v3.rocketmq.consumers-enabled=false",
         "eagle.collect.v3.outbox.dispatch-interval-ms=3600000",
         "eagle.collect.v3.employee.result-dispatch-interval-ms=3600000",

@@ -37,14 +37,4 @@ public class InspectionExpertToolbox {
         return g3.invokeDelegate(ExpertRole.INSPECTION_AGENT, "get_negative_reasons",
                 () -> delegate.getNegativeReasons(topN));
     }
-
-    @Tool(name = "finalize_answer", description = "提交舆情巡检风险结论")
-    public String finalizeAnswer(
-            @ToolParam(name = "answer", required = true, description = "风险评估正文") String answer,
-            @ToolParam(name = "conclusion", required = false, description = "风险结论") String conclusion,
-            @ToolParam(name = "evidence_ids", required = false, description = "证据ID") String evidenceIds,
-            @ToolParam(name = "condition_claim", required = false, description = "T002状态") String conditionClaim,
-            @ToolParam(name = "status", required = false, description = "OK/PARTIAL") String status) {
-        return delegate.finalizeAnswer(answer, conclusion, evidenceIds, conditionClaim, status);
-    }
 }

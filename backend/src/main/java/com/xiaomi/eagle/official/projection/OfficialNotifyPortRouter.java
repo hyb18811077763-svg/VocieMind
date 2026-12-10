@@ -23,7 +23,7 @@ public class OfficialNotifyPortRouter implements OfficialNotifyPort {
     public OfficialNotifyPortRouter(
             ObjectProvider<OfficialIndexRocketGateway> rocketGatewayProvider,
             ObjectProvider<OfficialIndexRabbitGateway> rabbitGatewayProvider,
-            @Value("${eagle.mq.official.transport:rocketmq}") String transport) {
+            @Value("${eagle.mq.official.transport:rabbitmq}") String transport) {
         this(rocketGatewayProvider.getIfAvailable(), rabbitGatewayProvider.getIfAvailable(), transport);
     }
 

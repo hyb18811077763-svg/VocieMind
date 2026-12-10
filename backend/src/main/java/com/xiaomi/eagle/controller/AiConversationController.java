@@ -195,7 +195,8 @@ public class AiConversationController {
                         body.date(), null, null,
                         body.context() == null ? "" : body.context().toString(), null, null);
         com.xiaomi.eagle.ai.v2.AiV2Models.Submission submission = aiRequestService.submit(owner, command);
-        return sseSupport.open(aiRequestService.view(submission.record()), 0L);
+        // ⑥ 兼容入口订阅同一条 V2 事件流，使用持久化记录主键。
+        return sseSupport.open(submission.record().getId(), aiRequestService.view(submission.record()), 0L);
     }
 
 

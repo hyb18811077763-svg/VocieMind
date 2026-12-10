@@ -118,6 +118,14 @@ public class ReportVersionLedger {
     @Transactional
     public ReportVersion commit(Long versionId, String owner, ReportRun run,
                                 String configVersion, String promptVersion, String modelVersion) {
+        return commit(versionId, owner, run, configVersion, promptVersion, modelVersion, null);
+    }
+
+    /** 事务 B（增强版）：在本地同一事务内复核执行权、版本顺序与预期 DataSnapshot 身份后再正式发布与写 Outbox。 */
+    @Transactional
+    public ReportVersion commit(Long versionId, String owner, ReportRun run,
+                                String configVersion, String promptVersion, String modelVersion,
+                                String expectedDataSnapshotId) {
         ReportVersion version = versionRepository.findById(versionId)
                 .orElseThrow(() -> new IllegalStateException("版本不存在：" + versionId));
         if (PUBLISHED.equals(version.getStatus())) {
@@ -130,6 +138,12 @@ public class ReportVersionLedger {
         if (!owner.equals(job.getLeaseOwner())) {
             throw new ReportPublicationService.StaleExecutionException(
                     "租约已被接管，拒绝提交发布 job=" + job.getId());
+        }
+        if (expectedDataSnapshotId != null && !expectedDataSnapshotId.isBlank()
+                && run != null && run.getDataSnapshotId() != null
+                && !expectedDataSnapshotId.equals(run.getDataSnapshotId())) {
+            throw new ReportPublicationService.StaleExecutionException(
+                    "快照身份已变更 expected=" + expectedDataSnapshotId + " actual=" + run.getDataSnapshotId());
         }
         ReportRecord record = recordRepository.findById(version.getRecordId())
                 .orElseThrow(() -> new IllegalStateException("报告记录不存在：" + version.getRecordId()));

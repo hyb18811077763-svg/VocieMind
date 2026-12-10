@@ -9,5 +9,5 @@ if [[ ! -x "$MVN" ]] && ! command -v "$MVN" >/dev/null 2>&1; then echo '未找�
 cd "$ROOT/frontend"
 npm ci
 npm run build
-cd "$ROOT/backend"
-"$MVN" package
+cd "$ROOT"
+"$MVN" -B -pl backend -am package

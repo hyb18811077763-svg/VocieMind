@@ -107,11 +107,11 @@ class AiV2GatesTest {
     @Test
     void configSnapshotIsPinnedPerRequestAndOldVersionStillResolves() {
         AiV2Harness h = harness();
-        h.submit("s-1", "req-00000021", "最近的负向反馈怎么样");
+        h.submit("s-1", "req-00000021", "整体最近的负向反馈怎么样");
         assertEquals("cfg-1", h.record("req-00000021").getSnapshotVersion());
 
         h.switchConfig("cfg-2", 2, 2);
-        h.submit("s-2", "req-00000022", "最近的负向反馈怎么样");
+        h.submit("s-2", "req-00000022", "整体最近的负向反馈怎么样");
         assertEquals("cfg-2", h.record("req-00000022").getSnapshotVersion(),
                 "新请求应固定当前配置版本");
 
@@ -160,7 +160,7 @@ class AiV2GatesTest {
         AiV2Harness h = harness();
         h.engine.text = "87% 的用户对物流不满意，主要集中在配送时效";
         h.engine.conclusion = "结论：物流是主要问题";
-        h.submit("s-1", "req-00000023", "最近的负向反馈怎么样");
+        h.submit("s-1", "req-00000023", "整体最近的负向反馈怎么样");
 
         AiV2Models.RequestView view = h.service.view(h.record("req-00000023"));
         assertEquals("SUCCEEDED", view.state(), "校验不通过仍要给用户可读结果，不能整单失败");
@@ -173,7 +173,7 @@ class AiV2GatesTest {
     void undeterminedConditionMustBeSpelledOutAfterCorrection() {
         AiV2Harness h = harness();
         h.facts.conditionals = AiV2Harness.outcome(AiV2Models.ConditionalOutcome.UNDETERMINED);
-        h.submit("s-1", "req-00000024", "最近的负向反馈怎么样");
+        h.submit("s-1", "req-00000024", "整体最近的负向反馈怎么样");
 
         AiV2Models.RequestView view = h.service.view(h.record("req-00000024"));
         assertEquals("SUCCEEDED", view.state());
@@ -187,7 +187,7 @@ class AiV2GatesTest {
         AiV2Harness h = new AiV2Harness();
         harnesses.add(h);
         h.engine.block.set(true);
-        h.submit("s-1", "req-00000025", "最近的负向反馈怎么样");
+        h.submit("s-1", "req-00000025", "整体最近的负向反馈怎么样");
         assertTrue(h.engine.started.await(3, java.util.concurrent.TimeUnit.SECONDS));
 
         h.service.cancel(AiV2Harness.OWNER, "req-00000025", "USER_CANCELLED");

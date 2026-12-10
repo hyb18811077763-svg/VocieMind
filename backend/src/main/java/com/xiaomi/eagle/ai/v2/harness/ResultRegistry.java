@@ -28,7 +28,20 @@ public class ResultRegistry {
         }
     }
 
+    public record DelegationRecord(
+            String delegationId,
+            String action,
+            String agentId,
+            ExpertRole role,
+            int planVersion,
+            boolean allowed,
+            String denyCode,
+            long recordedAtMillis
+    ) {
+    }
+
     private final List<Finding> findings = Collections.synchronizedList(new ArrayList<>());
+    private final List<DelegationRecord> delegations = Collections.synchronizedList(new ArrayList<>());
 
     public Finding register(ExpertRole role, String toolName, String summary,
                             Map<String, Object> metrics, List<String> evidenceIds, String resultVersion) {
@@ -43,6 +56,27 @@ public class ResultRegistry {
                 System.currentTimeMillis());
         findings.add(finding);
         return finding;
+    }
+
+    public DelegationRecord recordDelegation(String action, String agentId, ExpertRole role,
+                                             int planVersion, boolean allowed, String denyCode) {
+        DelegationRecord rec = new DelegationRecord(
+                "dlg-" + UUID.randomUUID().toString().substring(0, 8),
+                action == null ? "agent_spawn" : action,
+                agentId == null ? "" : agentId,
+                role,
+                planVersion,
+                allowed,
+                denyCode,
+                System.currentTimeMillis());
+        delegations.add(rec);
+        return rec;
+    }
+
+    public List<DelegationRecord> delegations() {
+        synchronized (delegations) {
+            return List.copyOf(delegations);
+        }
     }
 
     public List<Finding> findings() {

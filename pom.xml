@@ -16,7 +16,7 @@
     <version>2.1.0</version>
     <packaging>pom</packaging>
     <name>voicemind-parent</name>
-    <description>VoiceMind V2.1 Microservices Parent POM</description>
+    <description>VoiceMind V2.1 Modular Monolith Parent POM</description>
 
     <properties>
         <java.version>17</java.version>
@@ -27,13 +27,11 @@
     </properties>
 
     <modules>
-        <module>voicemind-contract</module>
+        <!-- 单体唯一在线部署单元 -->
         <module>backend</module>
-        <module>voicemind-analytics</module>
-        <module>voicemind-gateway</module>
-        <module>voicemind-report</module>
-        <module>voicemind-ai</module>
-        <module>voicemind-notification</module>
+        <!-- 保留有复用价值的共享契约模块 -->
+        <module>voicemind-contract</module>
+        <!-- Spark 治理仍独立运行，由 XXL-JOB 调度 -->
         <module>voicemind-spark-executor</module>
     </modules>
 

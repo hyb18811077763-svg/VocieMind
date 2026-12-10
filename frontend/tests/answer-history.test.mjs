@@ -133,3 +133,64 @@ test('scope short label uses dataset display name and compact dates', () => {
   // 没有数据集时不编一行假的「未指定数据集」，只留商品和日期
   assert.equal(scopeShortText({skus: []}), '全部商品 · 未限日期');
 });
+
+// Harness 结构化 quotes 必须进入证据卡；与 evidence 重复时按 commentId 去重
+test('harness quotes are normalized, deduped and keep demo label', () => {
+  const receipt = {
+    demoSource: true,
+    answer: {
+      answer: {
+        conclusion: '物流问题',
+        evidence: [{ commentId: 5236, content: '物流太慢', sku: 'A', platform: '京东' }],
+        quotes: [
+          { commentId: 5236, content: '物流太慢', sku: 'A', platform: '京东' },
+          { commentId: 5235, content: '包装破损', sku: 'A', platform: '天猫', publishTime: '2026-11-12T10:00:00' }
+        ]
+      }
+    }
+  };
+  const v = normalizeAnswer(receipt);
+  assert.equal(v.demoSource, true);
+  assert.equal(v.evidence.length, 2);
+  assert.equal(v.evidence[0].commentId, 5236);
+  assert.equal(v.evidence[1].content, '包装破损');
+  assert.equal(v.evidence[1].text, '包装破损');
+});
+
+// 老记录只有 evidencePoints 字符串，仍要兼容
+test('legacy evidencePoints strings still render', () => {
+  const v = normalizeAnswer({ answer: { answer: { evidencePoints: ['共 9 条评论'] } } });
+  assert.equal(v.evidence.length, 1);
+  assert.equal(v.evidence[0].text, '共 9 条评论');
+});
+
+// 部分交付：不能显示为“已完成”，未交付项要透出
+test('partial delivery keeps status and missing items', () => {
+  const v = normalizeAnswer({
+    partial: true,
+    deliveryStatus: 'PARTIAL',
+    answer: { answer: { conclusion: '趋势已交付，归因未完成', missingItems: ['归因未完成'] } }
+  })
+  assert.equal(v.partial, true);
+  assert.equal(v.deliveryStatus, 'PARTIAL');
+  assert.deepEqual(v.missingItems, ['归因未完成']);
+})
+
+// 日报入口必须绑定已确认范围，不能被“今日”覆盖
+test('reportScopeOf binds confirmed message range and explicit dates', async () => {
+  const { reportScopeOf, reportQuestion } = await import('../src/utils/reportScope.mjs');
+  const scope = reportScopeOf({
+    requestId: 'r-1',
+    confirmedScope: { datasetKey: 'ds:美妆:demo', skus: ['演示护肤精华A'], from: '2026-11-07', to: '2026-11-13', platforms: ['京东'] }
+  }, {});
+  assert.deepEqual(scope, {
+    datasetKey: 'ds:美妆:demo',
+    sku: '演示护肤精华A',
+    skus: ['演示护肤精华A'],
+    from: '2026-11-07',
+    to: '2026-11-13',
+    platforms: ['京东']
+  });
+  assert.equal(reportQuestion(scope), '基于 2026-11-07 至 2026-11-13 的分析生成日报');
+  assert.equal(reportScopeOf({ requestId: 'r-2', confirmedScope: { datasetKey: 'ds:美妆:demo', skus: ['A'], from: '2026-11-07' } }, {}), null);
+})

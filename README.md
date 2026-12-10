@@ -1,5 +1,26 @@
 # 鹰眼监控系统 · 美妆演示版 MVP
 
+
+## 架构（V2.1 模块化单体）
+
+`backend` 是唯一在线 Java 部署单元，内部保留商品与权限、Analytics、AI、Report、Notification 模块，模块间走本地接口而不是内部 HTTP。Vue 走 8080 同源入口，前端构建产物由后端 jar 托管。`voicemind-contract` 是共享契约模块；`voicemind-spark-executor` 仍独立运行，由 XXL-JOB 调度。MySQL、Redis、Elasticsearch、RabbitMQ、XXL-JOB Admin 继续作为基础设施。
+
+原 `voicemind-ai / voicemind-analytics / voicemind-report / voicemind-notification / voicemind-gateway` 已回迁并删除，不再有 8081~8085 的内部服务与网关。
+
+```bash
+# 生产/联调：MySQL + Redis + RabbitMQ + XXL-JOB，单端口 8080
+mvn -B -DskipTests package
+./scripts/start-monolith.sh
+# 需要 Spark 执行器时
+START_SPARK_EXECUTOR=true ./scripts/start-monolith.sh
+./scripts/stop-monolith.sh
+
+# 离线全量验收：后端测试 + 前端解析测试 + 前端构建 + 打包
+./scripts/verify-monolith.sh
+```
+
+详细的部署、参数、验收与回退说明见 [升级交付说明.md](升级交付说明.md)。
+
 当前默认配置为**美妆舆情演示模式**（`eagle.beauty-demo.enabled=true`）。页面展示的是模拟数据，**不是**真实消费者调查或功效结论。
 
 数据已打进工程：`backend/src/main/resources/demo/beauty/`（`01-results.jsonl`、`维度快照.json`、`数据清单.json`）。运行不再依赖外部路径。
@@ -36,6 +57,8 @@ export EAGLE_MAVEN="/Applications/IntelliJ IDEA.app/Contents/plugins/maven-plugi
 | 评论搜索 | http://localhost:8080/#/search |
 | 预警中心 | http://localhost:8080/#/warning |
 | 基础配置 | http://localhost:8080/#/admin |
+| 存活探针 | http://localhost:8080/api/health |
+| 业务就绪探针 | http://localhost:8080/api/readiness |
 | 数据集接口 | http://localhost:8080/api/demo/dataset |
 | 接口文档 | http://localhost:8080/swagger-ui.html |
 | H2 控制台 | http://localhost:8080/h2-console ，JDBC 为 `jdbc:h2:file:./data/eagle-beauty`（须在 `backend` 目录理解相对路径），用户 `sa`，空密码 |

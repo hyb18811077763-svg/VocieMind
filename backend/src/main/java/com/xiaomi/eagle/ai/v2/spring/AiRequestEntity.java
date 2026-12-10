@@ -25,7 +25,8 @@ import java.time.Instant;
                 columnNames = {"owner_hash", "request_id"}),
         indexes = {
                 @Index(name = "idx_ai_v2_session", columnList = "owner_hash,session_id"),
-                @Index(name = "idx_ai_v2_status", columnList = "status")
+                @Index(name = "idx_ai_v2_status", columnList = "status"),
+                @Index(name = "idx_ai_v2_status_lease", columnList = "status,lease_expires_at")
         })
 public class AiRequestEntity {
 
@@ -115,4 +116,12 @@ public class AiRequestEntity {
 
     @Column(name = "finished_at")
     private Instant finishedAt;
+
+    /** 执行者身份：每次进程启动生成，不能被新进程复用。 */
+    @Column(name = "worker_id", length = 64)
+    private String workerId;
+
+    /** 执行租约到期时间；数据库时钟为准。 */
+    @Column(name = "lease_expires_at")
+    private Instant leaseExpiresAt;
 }

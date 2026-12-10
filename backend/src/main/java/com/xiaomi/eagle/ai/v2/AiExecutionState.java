@@ -42,6 +42,11 @@ public final class AiExecutionState {
     private final Set<String> evidenceIds = Collections.synchronizedSet(new LinkedHashSet<>());
     private final List<Map<String, Object>> negativeTags = Collections.synchronizedList(new ArrayList<>());
     private final List<Map<String, Object>> rankingRows = Collections.synchronizedList(new ArrayList<>());
+    private final List<com.xiaomi.eagle.ai.v2.harness.ResultRegistry.DelegationRecord> delegations =
+            Collections.synchronizedList(new ArrayList<>());
+    private final Set<com.xiaomi.eagle.ai.v2.harness.ExpertRole> delegatedRoles =
+            Collections.synchronizedSet(new LinkedHashSet<>());
+    private final Set<String> spawnedAgentIds = Collections.synchronizedSet(new LinkedHashSet<>());
     private final AtomicBoolean trendCompleted = new AtomicBoolean(false);
     private final AtomicBoolean usedL6Direct = new AtomicBoolean(false);
 
@@ -49,6 +54,11 @@ public final class AiExecutionState {
     private volatile MetricModels.MetricComputation previousComputation;
     private volatile MetricPolicy.PolicyVerdict trendPolicyVerdict;
     private volatile Map<String, Object> finalizedDraft;
+    private volatile String sourceDataVersion;
+    private volatile String workerId;
+    private volatile int generation;
+    private volatile String resultVersion;
+    private volatile com.xiaomi.eagle.ai.v2.harness.RoutePlan approvedRoutePlan;
 
     public AiExecutionState(AiRunContext context) {
         this.context = context;
@@ -75,6 +85,9 @@ public final class AiExecutionState {
         }
         if (context.cancelled()) {
             return "CANCELLED";
+        }
+        if (!context.leaseValid()) {
+            return "LEASE_LOST";
         }
         if (context.requestRemainingMillis() <= 0) {
             return "DEADLINE_EXCEEDED";
@@ -164,6 +177,91 @@ public final class AiExecutionState {
         if (computation != null) {
             this.primaryComputation = computation;
             this.usedL6Direct.set(true);
+            if (computation.snapshot() != null) {
+                String dv = computation.snapshot().dataVersion();
+                if (dv != null && !dv.isBlank()) {
+                    this.sourceDataVersion = dv.trim();
+                }
+                String rv = computation.snapshot().resultVersion();
+                if (rv != null && !rv.isBlank()) {
+                    this.resultVersion = rv.trim();
+                }
+            }
+        }
+    }
+
+    public String sourceDataVersion() {
+        return sourceDataVersion;
+    }
+
+    public void setSourceDataVersion(String sourceDataVersion) {
+        if (sourceDataVersion != null && !sourceDataVersion.isBlank()) {
+            this.sourceDataVersion = sourceDataVersion.trim();
+        }
+    }
+
+    /** 绑定本次执行者与代次；终态写入必须带这两个条件。 */
+    public void bindLease(String workerId, int generation) {
+        this.workerId = workerId;
+        this.generation = generation;
+    }
+
+    public String workerId() {
+        return workerId;
+    }
+
+    public int generation() {
+        return generation;
+    }
+
+    public String resultVersion() {
+        return resultVersion;
+    }
+
+    public void setResultVersion(String resultVersion) {
+        if (resultVersion != null && !resultVersion.isBlank()) {
+            this.resultVersion = resultVersion.trim();
+        }
+    }
+
+    public com.xiaomi.eagle.ai.v2.harness.RoutePlan approvedRoutePlan() {
+        return approvedRoutePlan;
+    }
+
+    public void pinRoutePlan(com.xiaomi.eagle.ai.v2.harness.RoutePlan plan) {
+        if (plan != null) {
+            this.approvedRoutePlan = plan;
+        }
+    }
+
+    public void recordDelegation(com.xiaomi.eagle.ai.v2.harness.ResultRegistry.DelegationRecord rec) {
+        if (rec == null) {
+            return;
+        }
+        delegations.add(rec);
+        if (rec.allowed() && rec.role() != null) {
+            delegatedRoles.add(rec.role());
+            if ("agent_spawn".equals(rec.action()) && rec.agentId() != null && !rec.agentId().isBlank()) {
+                spawnedAgentIds.add(rec.agentId().trim());
+            }
+        }
+    }
+
+    public List<com.xiaomi.eagle.ai.v2.harness.ResultRegistry.DelegationRecord> delegations() {
+        synchronized (delegations) {
+            return List.copyOf(delegations);
+        }
+    }
+
+    public Set<com.xiaomi.eagle.ai.v2.harness.ExpertRole> delegatedRoles() {
+        synchronized (delegatedRoles) {
+            return Set.copyOf(delegatedRoles);
+        }
+    }
+
+    public Set<String> spawnedAgentIds() {
+        synchronized (spawnedAgentIds) {
+            return Set.copyOf(spawnedAgentIds);
         }
     }
 
@@ -332,6 +430,10 @@ public final class AiExecutionState {
         map.put("remainingMs", remainingMillis());
         map.put("cancelled", cancelled());
         map.put("blockReason", blockReason());
+        map.put("sourceDataVersion", sourceDataVersion);
+        map.put("resultVersion", resultVersion);
+        map.put("planVersion", approvedRoutePlan == null ? null : approvedRoutePlan.planVersion());
+        map.put("delegations", delegations());
         return map;
     }
 }

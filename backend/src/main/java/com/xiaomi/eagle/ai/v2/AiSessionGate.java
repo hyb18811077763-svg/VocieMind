@@ -28,6 +28,11 @@ public class AiSessionGate {
         return Optional.ofNullable(active.get(key(ownerHash, sessionId)));
     }
 
+    /** 续租：只有当前持有者能延长；进程内实现没有 TTL，只校验归属。 */
+    public boolean renew(String ownerHash, String sessionId, String requestId, long ttlSeconds) {
+        return requestId != null && requestId.equals(active.get(key(ownerHash, sessionId)));
+    }
+
     public int size() {
         return active.size();
     }

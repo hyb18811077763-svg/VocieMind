@@ -1,5 +1,6 @@
 package com.xiaomi.eagle.ai.v2.spring;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.xiaomi.eagle.ai.AiProperties;
 import com.xiaomi.eagle.ai.conversation.AiActiveRunRegistry;
 import com.xiaomi.eagle.ai.prompt.AiCanonicalJson;
@@ -9,6 +10,8 @@ import com.xiaomi.eagle.ai.prompt.AiConfigProvider;
 import com.xiaomi.eagle.ai.prompt.AiConfigSnapshot;
 import com.xiaomi.eagle.ai.prompt.AiPromptBundle;
 import com.xiaomi.eagle.ai.prompt.AiRuntimeSettings;
+import com.xiaomi.eagle.ai.v2.AiAnswerEngine;
+import com.xiaomi.eagle.ai.v2.AiConfigPinner;
 import com.xiaomi.eagle.ai.v2.AiEventJournal;
 import com.xiaomi.eagle.ai.v2.AiExecutionKernel;
 import com.xiaomi.eagle.ai.v2.AiNarrativeCorrector;
@@ -18,39 +21,40 @@ import com.xiaomi.eagle.ai.v2.AiRequestService;
 import com.xiaomi.eagle.ai.v2.AiRequestStore;
 import com.xiaomi.eagle.ai.v2.AiResultSink;
 import com.xiaomi.eagle.ai.v2.AiRouteDraftStore;
-import com.xiaomi.eagle.ai.v2.AiConfigPinner;
 import com.xiaomi.eagle.ai.v2.AiSessionGate;
 import com.xiaomi.eagle.ai.v2.AiV2Router;
 import com.xiaomi.eagle.ai.v2.AnswerGate;
 import com.xiaomi.eagle.ai.v2.ConditionalTriggerGate;
 import com.xiaomi.eagle.ai.v2.DegradingRouteDraftStore;
-import com.xiaomi.eagle.ai.v2.InMemoryAiEventJournal;
 import com.xiaomi.eagle.ai.v2.InMemoryAiRouteDraftStore;
 import com.xiaomi.eagle.ai.v2.RouteScopeGate;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.data.redis.connection.RedisPassword;
 import org.springframework.data.redis.connection.RedisStandaloneConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceClientConfiguration;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.listener.ChannelTopic;
+import org.springframework.data.redis.listener.RedisMessageListenerContainer;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.ThreadPoolExecutor;
 
 /**
- * V2 装配：把内核与既有 L6/会话/配置中心接起来。
- *
- * <p>配置快照兜底必须在这里显式构造：provider 不可用时用本地提示词 + 本地运行参数，
- * 并把「本地默认」写进快照来源，运行记录能看出这次没用远端配置。
- *
- * <p>启动恢复在 {@link ApplicationRunner} 里做：容器就绪前不跑任何请求，
- * 先把上次进程留下的 RUNNING 标失败、PENDING 重新入队。
+ * AI 微服务 V2.1 装配：
+ * - Redis 分布式 SessionGate (Lua 单飞)
+ * - Redis Stream EventJournal (Last-Event-ID 重放)
+ * - Redis Pub/Sub CancelCoordinator (跨实例取消协同)
  */
 @Configuration
 public class AiV2Configuration {
@@ -71,14 +75,68 @@ public class AiV2Configuration {
         return new AiConfigPinner(provider, fallback);
     }
 
-    @Bean
-    public AiEventJournal aiV2EventJournal() {
-        return new InMemoryAiEventJournal();
+    @Bean(name = "aiRuntimeRedisFactory")
+    @ConditionalOnProperty(name = "voicemind.ai.redis.enabled", havingValue = "true")
+    public LettuceConnectionFactory aiRuntimeRedisFactory(
+            @Value("${voicemind.ai.redis.host:127.0.0.1}") String host,
+            @Value("${voicemind.ai.redis.port:6379}") int port,
+            @Value("${voicemind.ai.redis.username:}") String username,
+            @Value("${voicemind.ai.redis.password:}") String password,
+            @Value("${voicemind.ai.redis.timeout-ms:1500}") long timeoutMs) {
+        RedisStandaloneConfiguration cfg = new RedisStandaloneConfiguration(host, port);
+        if (username != null && !username.isBlank()) {
+            cfg.setUsername(username);
+        }
+        if (password != null && !password.isEmpty()) {
+            cfg.setPassword(RedisPassword.of(password));
+        }
+        LettuceClientConfiguration clientCfg = LettuceClientConfiguration.builder()
+                .commandTimeout(Duration.ofMillis(Math.max(300L, timeoutMs)))
+                .build();
+        LettuceConnectionFactory factory = new LettuceConnectionFactory(cfg, clientCfg);
+        factory.afterPropertiesSet();
+        return factory;
+    }
+
+    @Bean(name = "aiRuntimeRedisTemplate")
+    @ConditionalOnProperty(name = "voicemind.ai.redis.enabled", havingValue = "true")
+    public StringRedisTemplate aiRuntimeRedisTemplate(
+            @Qualifier("aiRuntimeRedisFactory") LettuceConnectionFactory factory) {
+        StringRedisTemplate tpl = new StringRedisTemplate(factory);
+        tpl.afterPropertiesSet();
+        return tpl;
     }
 
     @Bean
-    public AiSessionGate aiV2SessionGate() {
-        return new AiSessionGate();
+    public AiEventJournal aiV2EventJournal(
+            @Qualifier("aiRuntimeRedisTemplate") ObjectProvider<StringRedisTemplate> redisTemplate,
+            ObjectMapper objectMapper,
+            @Value("${voicemind.ai.redis.stream-ttl-seconds:1800}") long streamTtlSeconds) {
+        return new RedisStreamAiEventJournal(redisTemplate.getIfAvailable(), objectMapper, streamTtlSeconds);
+    }
+
+    @Bean
+    public AiSessionGate aiV2SessionGate(
+            @Qualifier("aiRuntimeRedisTemplate") ObjectProvider<StringRedisTemplate> redisTemplate,
+            @Value("${voicemind.ai.redis.session-ttl-seconds:300}") long sessionTtlSeconds) {
+        return new RedisAiSessionGate(redisTemplate.getIfAvailable(), sessionTtlSeconds);
+    }
+
+    @Bean
+    public RedisCancelCoordinator aiCancelCoordinator(
+            @Qualifier("aiRuntimeRedisTemplate") ObjectProvider<StringRedisTemplate> redisTemplate) {
+        return new RedisCancelCoordinator(redisTemplate.getIfAvailable());
+    }
+
+    @Bean
+    @ConditionalOnProperty(name = "voicemind.ai.redis.enabled", havingValue = "true")
+    public RedisMessageListenerContainer aiCancelListenerContainer(
+            @Qualifier("aiRuntimeRedisFactory") LettuceConnectionFactory factory,
+            RedisCancelCoordinator coordinator) {
+        RedisMessageListenerContainer container = new RedisMessageListenerContainer();
+        container.setConnectionFactory(factory);
+        container.addMessageListener(coordinator, new ChannelTopic(RedisCancelCoordinator.CHANNEL_CANCEL));
+        return container;
     }
 
     @Bean
@@ -96,55 +154,29 @@ public class AiV2Configuration {
         return new ConditionalTriggerGate();
     }
 
-    /**
-     * 草案存储：支持 memory / mysql / redis。
-     * {@code redis} 时建立 Lettuce 连接并包装 {@link DegradingRouteDraftStore}，不可用自动降级 MySQL。
-     */
     @Bean
-    @org.springframework.context.annotation.Primary
-    public AiRouteDraftStore aiV2RouteDraftStore(JpaAiRouteDraftStore jpa,
-                                                @Value("${eagle.ai.v2.draft-store:memory}") String mode,
-                                                @Value("${eagle.ai.v2.draft-ttl-minutes:15}") long draftTtlMinutes,
-                                                @Value("${eagle.ai.v2.redis.host:127.0.0.1}") String redisHost,
-                                                @Value("${eagle.ai.v2.redis.port:6379}") int redisPort,
-                                                @Value("${eagle.ai.v2.redis.password:}") String redisPassword,
-                                                @Value("${eagle.ai.v2.redis.database:0}") int redisDb,
-                                                @Value("${eagle.ai.v2.redis.timeout-ms:1500}") long redisTimeoutMs) {
+    @Primary
+    public AiRouteDraftStore aiV2RouteDraftStore(
+            JpaAiRouteDraftStore jpa,
+            @Qualifier("aiRuntimeRedisTemplate") ObjectProvider<StringRedisTemplate> redisTemplate,
+            @Value("${eagle.ai.v2.draft-store:memory}") String mode,
+            @Value("${eagle.ai.v2.draft-ttl-minutes:15}") long draftTtlMinutes) {
         if ("mysql".equalsIgnoreCase(mode)) {
             return new DegradingRouteDraftStore(jpa, new InMemoryAiRouteDraftStore());
         }
-        if ("redis".equalsIgnoreCase(mode)) {
-            RedisStandaloneConfiguration standalone = new RedisStandaloneConfiguration(redisHost, redisPort);
-            standalone.setDatabase(redisDb);
-            if (redisPassword != null && !redisPassword.isBlank()) {
-                standalone.setPassword(RedisPassword.of(redisPassword));
-            }
-            LettuceClientConfiguration clientCfg = LettuceClientConfiguration.builder()
-                    .commandTimeout(Duration.ofMillis(Math.max(200L, redisTimeoutMs)))
-                    .build();
-            LettuceConnectionFactory factory = new LettuceConnectionFactory(standalone, clientCfg);
-            factory.afterPropertiesSet();
-            StringRedisTemplate template = new StringRedisTemplate(factory);
-            template.afterPropertiesSet();
+        StringRedisTemplate tpl = redisTemplate.getIfAvailable();
+        if ("redis".equalsIgnoreCase(mode) && tpl != null) {
             RedisAiRouteDraftStore redisStore = new RedisAiRouteDraftStore(
-                    template, Duration.ofMinutes(Math.max(1, draftTtlMinutes)));
+                    tpl, Duration.ofMinutes(Math.max(1, draftTtlMinutes)));
             return new DegradingRouteDraftStore(redisStore, jpa);
         }
         return new DegradingRouteDraftStore(new InMemoryAiRouteDraftStore(), jpa);
     }
 
     @Bean
-    @org.springframework.context.annotation.Primary
-    public com.xiaomi.eagle.ai.v2.AiAnswerEngine aiV2AnswerEngine(
-            com.xiaomi.eagle.ai.v2.harness.HarnessAnswerEngine harnessEngine,
-            V2ReActAnswerEngine v2Engine,
-            LegacyAiAnswerEngine legacyEngine,
-            @Value("${eagle.ai.v2.native-engine:true}") boolean nativeEngine,
-            @Value("${eagle.ai.v2.harness-enabled:true}") boolean harnessEnabled) {
-        if (!nativeEngine) {
-            return legacyEngine;
-        }
-        return harnessEnabled ? harnessEngine : v2Engine;
+    @Primary
+    public AiAnswerEngine aiV2AnswerEngine(com.xiaomi.eagle.ai.v2.harness.HarnessAnswerEngine harnessEngine) {
+        return harnessEngine;
     }
 
     @Bean
@@ -152,29 +184,48 @@ public class AiV2Configuration {
                                                AiSessionGate sessionGate, RouteScopeGate routeGate,
                                                AiRouteDraftStore drafts, AiConfigPinner pinner,
                                                AiResultSink sink, AiActiveRunRegistry registry,
+                                               RedisCancelCoordinator cancelCoordinator,
+                                               AiDatabaseClock databaseClock,
                                                @Value("${eagle.ai.v2.router-enabled:true}") boolean routerEnabled) {
         return new AiRequestService(store, journal, sessionGate, routeGate, drafts, pinner, sink, registry,
-                Instant::now, routerEnabled);
+                databaseClock::now, routerEnabled, cancelCoordinator::publishCancel);
     }
 
     @Bean
     public AiExecutionKernel aiV2Kernel(AiRequestStore store, AiEventJournal journal, AiResultSink sink,
-                                        com.xiaomi.eagle.ai.v2.AiAnswerEngine engine,
+                                        AiAnswerEngine engine,
                                         com.xiaomi.eagle.ai.v2.AiFactsAssembler facts,
                                         RouteScopeGate routeGate, AnswerGate answerGate,
                                         AiRouteDraftStore drafts, AiConfigPinner pinner,
                                         AiActiveRunRegistry registry,
-                                        AiV2Router router,
+                                        com.xiaomi.eagle.ai.v2.harness.HarnessRouteDraftAgent harnessRouter,
                                         AiNarrativeCorrector corrector,
+                                        ObjectProvider<com.xiaomi.eagle.ai.v2.harness.AnalysisSnapshotStore> snapshotStoreProvider,
+                                        ObjectProvider<com.xiaomi.eagle.ai.v2.harness.OnDemandReportPort> onDemandReportPortProvider,
+                                        ObjectProvider<com.xiaomi.eagle.ai.v2.harness.LocalAnalyticsPort> remoteAnalyticsPortProvider,
                                         @Value("${eagle.ai.v2.router-enabled:true}") boolean routerEnabled,
                                         @Value("${eagle.ai.v2.draft-ttl-minutes:15}") long draftTtlMinutes,
                                         @Value("${eagle.ai.v2.max-clarification-rounds:3}") int maxClarifyRounds) {
-        return new AiExecutionKernel(store, journal, sink, engine, facts, routeGate, answerGate, drafts,
+        AiV2Router activeRouter = routerEnabled ? harnessRouter : null;
+        AiExecutionKernel kernel = new AiExecutionKernel(store, journal, sink, engine, facts, routeGate, answerGate, drafts,
                 pinner, registry, Instant::now, Duration.ofMinutes(Math.max(1, draftTtlMinutes)), 1,
-                routerEnabled ? router : null, corrector, maxClarifyRounds);
+                activeRouter, corrector, maxClarifyRounds);
+        kernel.configureHarnessPorts(
+                snapshotStoreProvider.getIfAvailable(),
+                onDemandReportPortProvider.getIfAvailable(),
+                remoteAnalyticsPortProvider.getIfAvailable());
+        return kernel;
     }
 
-    @ConditionalOnProperty(name = "eagle.ai.v2.local-request-api-enabled", havingValue = "true", matchIfMissing = true)
+    @Bean(name = "aiHeartbeat", destroyMethod = "shutdown")
+    public ThreadPoolTaskScheduler aiHeartbeat() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(2);
+        scheduler.setThreadNamePrefix("eagle-ai-hb-");
+        scheduler.initialize();
+        return scheduler;
+    }
+
     @Bean(name = "aiV2Executor", destroyMethod = "shutdown")
     public ThreadPoolTaskExecutor aiV2Executor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
@@ -190,18 +241,29 @@ public class AiV2Configuration {
     }
 
     @Bean
-    @ConditionalOnProperty(name = "eagle.ai.v2.local-request-api-enabled", havingValue = "true", matchIfMissing = true)
     public AiRequestExecutor aiV2RequestExecutor(AiRequestStore store, AiExecutionKernel kernel,
                                                  AiEventJournal journal, AiSessionGate sessionGate,
-                                                 @org.springframework.beans.factory.annotation.Qualifier("aiV2Executor")
-                                                 ThreadPoolTaskExecutor executor) {
-        return new AiRequestExecutor(store, kernel, journal, sessionGate, executor);
+                                                 @Qualifier("aiV2Executor") ThreadPoolTaskExecutor executor,
+                                                 com.xiaomi.eagle.ai.v2.AiWorkerIdentity workerIdentity,
+                                                 AiDatabaseClock databaseClock,
+                                                 @Value("${eagle.ai.v2.lease-seconds:60}") long leaseSeconds,
+                                                 @Value("${eagle.ai.v2.renew-seconds:10}") long renewSeconds) {
+        return new AiRequestExecutor(store, kernel, journal, sessionGate, executor,
+                workerIdentity, leaseSeconds, renewSeconds, databaseClock::now);
     }
 
     @Bean
-    @ConditionalOnProperty(name = "eagle.ai.v2.local-request-api-enabled", havingValue = "true", matchIfMissing = true)
-    public ApplicationRunner aiV2Bootstrap(AiRequestService service, AiRequestExecutor executor) {
+    public ApplicationRunner aiV2Bootstrap(AiRequestService service,
+                                           AiRequestExecutor executor,
+                                           AiRequestStore store,
+                                           AiActiveRunRegistry registry,
+                                           RedisCancelCoordinator cancelCoordinator) {
         return args -> {
+            // ① 广播收到内部主键后，仅取消该请求所属用户的活动任务。
+            cancelCoordinator.registerLocalHandler("ai-active-run", internalId -> store.findById(internalId)
+                    .filter(record -> "CANCELLED".equals(record.getStatus()))
+                    .ifPresent(record -> registry.cancel(record.getOwnerHash(), record.getRequestId(),
+                            "DISTRIBUTED_CANCEL")));
             service.setDispatcher(executor::submit);
             service.recoverOnStartup();
         };

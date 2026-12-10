@@ -6,6 +6,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
+import java.util.Optional;
+
 /**
  * 单体模式下的本地按需报告保存适配（微服务拆分后 voicemind-ai 使用远程 HTTP 适配）。
  */
@@ -19,5 +21,10 @@ public class LocalOnDemandReportPort implements OnDemandReportPort {
     @Override
     public ReportContractDtos.OnDemandReportResponse save(ReportContractDtos.OnDemandReportRequest request) {
         return service.save(request);
+    }
+
+    @Override
+    public Optional<ReportContractDtos.OnDemandReportResponse> findByIdempotencyKey(String idempotencyKey) {
+        return service.findByIdempotencyKey(idempotencyKey);
     }
 }

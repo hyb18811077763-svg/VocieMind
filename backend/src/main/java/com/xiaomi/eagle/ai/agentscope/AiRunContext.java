@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -67,6 +68,8 @@ public class AiRunContext {
     }
 
     private volatile String cancelReason;
+    /** 执行租约校验：多副本下失去租约后必须停止后续工具/模型/终态写入；默认始终有效（单测）。 */
+    private volatile BooleanSupplier leaseValidator = () -> true;
     /** 本次请求是否真的调用过模型；纯规则入口保持 false。 */
     private final AtomicBoolean modelTouched = new AtomicBoolean(false);
 
@@ -109,6 +112,20 @@ public class AiRunContext {
         this.maxModelCalls = Math.max(1, maxModelCalls);
         this.eventSink = eventSink;
         this.config = config;
+    }
+
+    /** 绑定执行租约校验器（生产由 AiRequestExecutor 注入）。 */
+    public void leaseValidator(BooleanSupplier validator) {
+        this.leaseValidator = validator == null ? () -> true : validator;
+    }
+
+    /** 当前执行者是否仍持有租约；异常按失效处理，避免误继续写。 */
+    public boolean leaseValid() {
+        try {
+            return leaseValidator.getAsBoolean();
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** 本请求固定的配置快照；旧测试构造时可能为 null。 */

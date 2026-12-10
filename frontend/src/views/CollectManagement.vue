@@ -197,6 +197,24 @@
         </ChartPanel>
       </el-tab-pane>
 
+      <el-tab-pane label="Spark 治理" name="spark">
+        <ChartPanel title="治理运行记录">
+          <template #extra><el-button size="small" :loading="sparkLoading" @click="loadSpark">刷新</el-button></template>
+          <el-alert v-if="sparkError" :title="sparkError" type="error" :closable="false" />
+          <el-table v-else :data="sparkRuns" v-loading="sparkLoading" empty-text="暂无治理运行记录">
+            <el-table-column prop="id" label="运行编号" />
+            <el-table-column prop="status" label="状态" />
+            <el-table-column prop="govVersion" label="治理版本" />
+            <el-table-column prop="partitionRows" label="分区行数" />
+            <el-table-column label="Hive 分区">
+              <template #default="{ row }">{{ row.hivePartitionVerified ? '已核验' : '未核验' }}</template>
+            </el-table-column>
+            <el-table-column prop="startedAt" label="开始时间" />
+            <el-table-column prop="finishedAt" label="结束时间" />
+          </el-table>
+        </ChartPanel>
+      </el-tab-pane>
+
       <el-tab-pane label="定时采集" name="schedule">
         <ChartPanel title="调度状态">
           <template #extra>
@@ -214,6 +232,7 @@
                 {{ scheduleStatus.schedulerEnabled ? '已开启' : '未开启' }}
               </el-tag>
             </el-descriptions-item>
+            <el-descriptions-item label="扫描心跳">{{ scheduleStatus.running ? '运行中' : '未运行' }}</el-descriptions-item>
             <el-descriptions-item label="自动触发">{{ scheduleStatus.effective ? '生效' : '不生效' }}</el-descriptions-item>
             <el-descriptions-item label="调度器心跳">
               {{ scheduleStatus.lastTickAt ? time(scheduleStatus.lastTickAt) : '尚未扫描' }}
@@ -452,7 +471,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import ChartPanel from '@/components/ChartPanel.vue'
 import CollectSourcePanel from '@/components/CollectSourcePanel.vue'
 import InfoTip from '@/components/InfoTip.vue'
-import { collectApi, dimensionApi, scheduleApi } from '@/api'
+import { collectApi, dimensionApi, scheduleApi, sparkApi } from '@/api'
 import { formatDateTime } from '@/utils/display.mjs'
 import { planSelections, platformProducts } from '@/utils/collectSelection.mjs'
 import {
@@ -838,7 +857,24 @@ async function loadScheduleAll() {
   }
 }
 
+const sparkLoading = ref(false)
+const sparkRuns = ref([])
+const sparkError = ref('')
+
+async function loadSpark() {
+  sparkLoading.value = true
+  sparkError.value = ''
+  try {
+    sparkRuns.value = await sparkApi.runs()
+  } catch (error) {
+    sparkError.value = error.message || 'Spark 治理运行记录查询失败'
+  } finally {
+    sparkLoading.value = false
+  }
+}
+
 async function onTabChange(name) {
+  if (name === 'spark') await loadSpark()
   if (name === 'schedule') await loadScheduleAll()
 }
 

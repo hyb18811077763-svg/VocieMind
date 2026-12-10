@@ -50,8 +50,8 @@ public class CollectResultSink {
     @Autowired(required = false)
     private CollectRabbitGateway rabbitGateway;
 
-    @Value("${eagle.mq.collect.transport:rocketmq}")
-    private String transportMode = "rocketmq";
+    @Value("${eagle.mq.collect.transport:rabbitmq}")
+    private String transportMode = "rabbitmq";
 
     /**
      * 提交结果：执行权落终态 + 结果落库，一个事务。

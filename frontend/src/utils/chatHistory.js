@@ -53,8 +53,10 @@ export function toUiMessage(message) {
     serverId: message.id,
     requestId: message.requestId || '',
     role: 'assistant',
-    // 历史里的回答一律是终态：没有 RUNNING 的历史消息（进行中的请求另有 resume 处理）
-    status: 'OK',
+    // 历史里的回答都是终态；失败/取消消息由后端写入 status/errorCode，刷新后仍要保留。
+    status: content.status || 'OK',
+    errorCode: content.errorCode || '',
+    retryable: content.retryable === true,
     text: content.text || '',
     conclusion: answer.conclusion,
     sections: answer.sections,
@@ -68,6 +70,10 @@ export function toUiMessage(message) {
     stage: '',
     dataStatus: answer.dataStatus,
     dataStatusReasons: answer.dataStatusReasons,
+    demoSource: answer.demoSource === true,
+    partial: answer.partial === true,
+    deliveryStatus: answer.deliveryStatus,
+    missingItems: answer.missingItems,
     seq: 0,
     mode: 'V2',
     scope,

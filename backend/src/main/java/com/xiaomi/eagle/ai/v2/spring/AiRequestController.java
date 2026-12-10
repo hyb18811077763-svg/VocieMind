@@ -9,7 +9,8 @@ import com.xiaomi.eagle.config.AiVisitorFilter;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -40,8 +41,6 @@ import java.util.Map;
  */
 @Tag(name = "08-AI 问答 V2", description = "运行协议：收单 / 订阅 / 状态 / 取消")
 @RestController
-// 微服务部署由独立 AI 接管，旧单体入口只在单体运行场景装配。
-@ConditionalOnProperty(name = "eagle.ai.v2.local-request-api-enabled", havingValue = "true", matchIfMissing = true)
 @RequestMapping("/api/ai/requests")
 public class AiRequestController {
 
@@ -49,8 +48,18 @@ public class AiRequestController {
     private final AiRequestSseSupport sseSupport;
     private final AiConversationService conversations;
 
-    public AiRequestController(AiRequestService service, AiRequestSseSupport sseSupport,
-                              AiConversationService conversations) {
+    /**
+     * 是否信任入口注入的身份头（X-Authenticated-User / X-User）。
+     * 默认 false：访客模式只认 Cookie 归属，避免任意客户端自称已认证用户。
+     * 生产由可信网关注入身份时显式开启，并确保网关剥离浏览器同名头。
+     */
+    @Value("${eagle.ai.trust-identity-headers:false}")
+    private boolean trustIdentityHeaders;
+
+    @Autowired
+    public AiRequestController(AiRequestService service,
+                               AiRequestSseSupport sseSupport,
+                               AiConversationService conversations) {
         this.service = service;
         this.sseSupport = sseSupport;
         this.conversations = conversations;
@@ -80,10 +89,17 @@ public class AiRequestController {
         }
         // 会话必须已存在且属于当前访问者：消息仍写原会话表，不能凭空造一个孤儿会话。
         conversations.requireReadable(owner, body.sessionId());
+        String callerUser = null;
+        if (trustIdentityHeaders) {
+            callerUser = request.getHeader("X-Authenticated-User");
+            if (callerUser == null || callerUser.isBlank()) {
+                callerUser = request.getHeader("X-User");
+            }
+        }
         AiV2Models.SubmitCommand command = new AiV2Models.SubmitCommand(body.sessionId(), body.requestId(),
                 body.question(), body.locale(), body.date(), body.sku(), body.datasetKey(),
                 body.context() == null ? "" : body.context().toString(), body.draftId(), body.draftVersion(),
-                body.from(), body.to(), body.platforms());
+                body.from(), body.to(), body.platforms(), callerUser);
         AiV2Models.Submission submission = service.submit(owner, command);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("requestId", submission.record().getRequestId());
@@ -111,9 +127,10 @@ public class AiRequestController {
                              @RequestHeader(name = "Last-Event-ID", required = false) String lastEventId,
                              HttpServletRequest request) {
         String owner = owner(request);
-        AiV2Models.RequestView view = service.status(owner, requestId);
+        // ⑥ 对外请求号用于归属校验，内部主键用于读取同一条 Redis 事件流。
+        var record = service.require(owner, requestId);
         long cursor = Math.max(after, parseSeq(lastEventId));
-        return sseSupport.open(view, cursor);
+        return sseSupport.open(record.getId(), service.view(record), cursor);
     }
 
     @Operation(summary = "显式取消（幂等）")

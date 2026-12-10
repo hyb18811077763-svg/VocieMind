@@ -410,19 +410,45 @@ public class ReportJobService {
 
     // ---------------------------------------------------------------- 执行
 
-    /** 扫描到期任务并逐个执行。 */
+    /**
+     * 扫描到期任务并逐个执行：
+     * 当启用 XXL-JOB 执行器时，WAITING_DATA 状态的自动周报交由 {@link #pollWaitingWeeklyJobs()} 专属巡检，
+     * 本地 Worker 只负责 PENDING 普通执行与超时 RUNNING 租约恢复，彻底杜绝双入口并发巡检同一等待周报。
+     */
     public int runDue() {
-        List<Long> ids = jobRepository.findDueIds(LocalDateTime.now(), PageRequest.of(0, 10));
+        LocalDateTime now = LocalDateTime.now();
+        List<Long> ids = properties.isXxlJobEnabled()
+                ? jobRepository.findDueIdsExcludingWeeklyWaiting(now, PageRequest.of(0, 10))
+                : jobRepository.findDueIds(now, PageRequest.of(0, 10));
         int ran = 0;
         for (Long id : ids) {
             try {
-                runOne(id);
-                ran++;
+                if (runOne(id)) {
+                    ran++;
+                }
             } catch (RuntimeException e) {
                 log.warn("report job {} failed unexpectedly: {}", id, e.getMessage());
             }
         }
         return ran;
+    }
+
+    /**
+     * 专供 XXL-JOB {@code voicemindWeeklyReadinessJob} 驱动 WAITING_DATA 周报的数据就绪复查：
+     * 复用既有就绪规则、条件 UPDATE 领取租约与最迟等待截止时间（超限转 FAILED）。
+     */
+    public int pollWaitingWeeklyJobs() {
+        List<Long> waitingIds = jobRepository.findDueWeeklyWaitingIds(LocalDateTime.now(), PageRequest.of(0, 20));
+        int processed = 0;
+        for (Long id : waitingIds) {
+            try {
+                runOne(id);
+                processed++;
+            } catch (RuntimeException e) {
+                log.warn("weekly readiness poll job {} failed: {}", id, e.getMessage());
+            }
+        }
+        return processed;
     }
 
     /**
@@ -477,6 +503,10 @@ public class ReportJobService {
             if (leaseLost.get()) {
                 log.warn("report job {} lease lost during execution", jobId);
             }
+        } catch (SnapshotLeaseUnavailableException e) {
+            log.warn("report job {} lease unconfirmed, pausing for retry (staged version preserved): {}",
+                    jobId, e.getMessage());
+            pauseWaitingLease(job, run, owner, e.getMessage());
         } catch (ReportPublicationService.StaleExecutionException e) {
             log.warn("report job {} stale execution dropped: {}", jobId, e.getMessage());
             run.setStatus("CANCELLED");
@@ -733,10 +763,25 @@ public class ReportJobService {
         return true;
     }
 
+    private void pauseWaitingLease(ReportJob job, ReportRun run, String owner, String reason) {
+        LocalDateTime now = LocalDateTime.now();
+        run.setStatus("WAITING");
+        run.setStage(ReportModels.STAGE_PUBLISHING);
+        run.setErrorCode("SNAPSHOT_LEASE_UNCONFIRMED");
+        run.setErrorMessage(clip(reason));
+        run.setFinishedAt(now);
+        runRepository.save(run);
+        jobRepository.finish(job.getId(), owner, ReportModels.WAITING_DATA, ReportModels.STAGE_PUBLISHING,
+                "SNAPSHOT_LEASE_UNCONFIRMED", clip(reason),
+                now.plusSeconds(Math.max(properties.getRetryDelaySeconds(), 10)),
+                job.getWaitStartedAt(), now);
+    }
+
     private void notifyPublished(ReportJob job, ReportVersion version, String mode) {
+        String label = ReportModels.WEEKLY.equalsIgnoreCase(job.getReportType()) ? "周报" : "日报";
         String message = ReportModels.MODE_FULL.equals(mode)
-                ? "日报已发布：" + job.getBizDate() + "（完整版）"
-                : "日报已发布：" + job.getBizDate() + "（基础版：解读未通过校验，仅发布统计数字）";
+                ? label + "已发布：" + job.getBizDate() + "（完整版）"
+                : label + "已发布：" + job.getBizDate() + "（基础版：解读未通过校验，仅发布统计数字）";
         notificationService.deliver(notificationService.record(
                 "REPORT_PUBLISHED:" + version.getId(), job.getId(), "PUBLISHED", message));
     }
@@ -815,23 +860,32 @@ public class ReportJobService {
 
         if (terminal) {
             String type = "DATA_TIMEOUT".equals(code) ? "DATA_TIMEOUT" : "FAILED";
+            String label = ReportModels.WEEKLY.equalsIgnoreCase(job.getReportType()) ? "周报" : "日报";
             notificationService.deliver(notificationService.record(
                     "REPORT_" + type + ":" + job.getId() + ":" + attempts, job.getId(), type,
-                    "日报生成失败：" + job.getBizDate() + " " + code + " " + message));
+                    label + "生成失败：" + job.getBizDate() + " " + code + " " + message));
         }
         log.warn("report job {} attempt {} failed code={} terminal={}", job.getId(), attempts, code, terminal);
     }
 
     private ReportRun startRun(ReportJob job, String owner) {
-        // 租约过期的执行：接管而不是另起一轮，快照与冻结配置都能沿用（文档要求「接管后取回同一版本配置」）
+        // 租约过期或因待租约确认暂停的执行：优先接管 RUNNING 或带 PREPARING 暂存版本的最近执行，沿用原版本与冻结配置
         java.util.Optional<ReportRun> resumable = runRepository
-                .findFirstByJobIdAndStatusOrderByIdDesc(job.getId(), "RUNNING");
+                .findFirstByJobIdAndStatusOrderByIdDesc(job.getId(), "RUNNING")
+                .or(() -> runRepository.findByJobIdOrderByAttemptDesc(job.getId()).stream()
+                        .filter(r -> "WAITING".equals(r.getStatus())
+                                && versionRepository.findFirstByRunIdAndStatusOrderByVersionNoDesc(
+                                        r.getRunId(), ReportVersionLedger.PREPARING).isPresent())
+                        .findFirst());
         if (resumable.isPresent()) {
             ReportRun existing = resumable.get();
+            existing.setStatus("RUNNING");
             existing.setLeaseOwner(owner);
             existing.setAttempt(job.getAttempts());
+            existing.setFinishedAt(null);
             runRepository.save(existing);
             job.setLastRunId(existing.getRunId());
+            jobRepository.updateLastRunId(job.getId(), owner, existing.getRunId(), LocalDateTime.now());
             log.info("report job {} resume run {}", job.getId(), existing.getRunId());
             return existing;
         }
@@ -843,6 +897,7 @@ public class ReportJobService {
         run.setStage(ReportModels.STAGE_CHECKING);
         runRepository.save(run);
         job.setLastRunId(run.getRunId());
+        jobRepository.updateLastRunId(job.getId(), owner, run.getRunId(), LocalDateTime.now());
         return run;
     }
 

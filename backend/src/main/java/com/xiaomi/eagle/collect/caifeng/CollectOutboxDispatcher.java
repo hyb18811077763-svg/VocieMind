@@ -35,8 +35,8 @@ public class CollectOutboxDispatcher {
     @Autowired(required = false)
     private CollectRabbitGateway rabbitGateway;
 
-    @Value("${eagle.mq.collect.transport:rocketmq}")
-    private String transportMode = "rocketmq";
+    @Value("${eagle.mq.collect.transport:rabbitmq}")
+    private String transportMode = "rabbitmq";
 
     @Scheduled(fixedDelayString = "${eagle.collect.v3.outbox.dispatch-interval-ms:3000}",
             initialDelayString = "${eagle.collect.v3.outbox.dispatch-interval-ms:3000}")

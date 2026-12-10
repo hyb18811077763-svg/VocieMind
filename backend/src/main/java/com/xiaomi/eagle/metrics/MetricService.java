@@ -97,9 +97,11 @@ public class MetricService {
                 : null;
 
         MetricModels.SentimentCounts sentiment = sentimentCounts(aggs, outcome.status(), total, confirmed);
+        // 结果版本（指标/证据同版本）与源数据修订号（dataVersion）分开：后者供报告快照复用与重放对账。
+        String resultVersion = version(context, total, confirmed, negative, sentiment);
         MetricSnapshot snapshot = new MetricSnapshot(total, confirmed, negative, completeTagNegative, tagHits,
-                tagged, watermark, outcome.status(), outcome.reasons(),
-                version(context, total, confirmed, negative, sentiment));
+                tagged, watermark, outcome.status(), outcome.reasons(), resultVersion,
+                dataVersion(context, resultVersion));
         List<MetricModels.MetricValue> values = values(ids, snapshot, effective.tagSpecified(), sentiment);
         List<MetricModels.DayPoint> points = effective.includeTrend()
                 ? points(context.scope().range(), aggs.path("byDay")) : List.of();
@@ -522,6 +524,14 @@ public class MetricService {
         }
         list.sort(Comparator.comparingLong(MetricModels.SkuBucket::total).reversed());
         return list;
+    }
+
+    /**
+     * 源数据修订号：范围 + 索引视图 + 结果版本。数据重灌/补数后即使总数不变，结果版本变化也会体现，
+     * 供按需报告快照复用与发布前二次对账。
+     */
+    private String dataVersion(QueryContext context, String resultVersion) {
+        return "sdv-" + Integer.toHexString(Objects.hash(context.scope().describe(), resultVersion));
     }
 
     /** 结果版本：范围 + 索引视图 + 计数指纹（含情感四项，分布变了版本就变）。证据与指标共用同一版本号。 */

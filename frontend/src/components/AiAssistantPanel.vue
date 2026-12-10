@@ -2,7 +2,9 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAskStore } from '@/composables/useAskStore'
+import { ElMessage } from 'element-plus'
 import { candidateLabel } from '@/utils/askScope'
+import { reportScopeOf, reportQuestion } from '@/utils/reportScope'
 import AskScopeBar from '@/components/AskScopeBar.vue'
 import { visibleMetrics, hiddenMetricCount } from '@/utils/metrics.mjs'
 import AssistantChartList from '@/components/assistant/AssistantChartList.vue'
@@ -145,8 +147,21 @@ function onGuide(q) {
 
 function onGenerateDaily() {
   if (sending.value) return
-  draft.value = '基于刚才的分析生成今日日报'
-  onSend()
+  // ① 与 /chat 共用同一动作：绑定最近一条已验收回复的范围，避免“今日”把 11 月分析改成当天。
+  const target = [...messages.value].reverse().find((m) => m.role === 'assistant' && m.status === 'OK')
+  const scope = reportScopeOf(target, {})
+  if (!scope) {
+    ElMessage.warning('请先完成一条带商品和日期的分析，再生成日报')
+    return
+  }
+  draft.value = reportQuestion(scope)
+  ask(draft.value, {
+    datasetKey: scope.datasetKey,
+    sku: scope.sku,
+    from: scope.from,
+    to: scope.to,
+    platforms: scope.platforms
+  })
 }
 
 /** 缺参候选：与 /chat 同一个 store 动作（补 sku，原范围 + draftId 原样带回） */

@@ -30,6 +30,10 @@ export function normalizeAnswer(payload) {
     deliverables: Array.isArray(engine.deliverables) ? engine.deliverables : [],
     dataStatus: engine.dataStatus || answer.dataStatus || p.dataStatus || '',
     dataStatusReasons: engine.dataStatusReasons || answer.dataStatusReasons || p.dataStatusReasons || [],
+    partial: engine.partial === true || answer.partial === true || p.partial === true,
+    deliveryStatus: engine.deliveryStatus || answer.deliveryStatus || p.deliveryStatus || '',
+    missingItems: engine.missingItems || answer.missingItems || p.missingItems || [],
+    demoSource: engine.demoSource === true || answer.demoSource === true || p.demoSource === true,
     raw: engine
   }
 }
@@ -150,13 +154,43 @@ function metricsOfAnswer(raw) {
 
 /** 证据：数组 / evidencePoints 字符串 / {skipped:true} 对象三种写法 */
 function evidenceOfAnswer(engine) {
-  const direct = engine.evidence
-  if (Array.isArray(direct) && direct.length) return direct
-  if (Array.isArray(engine.evidencePoints) && engine.evidencePoints.length) {
-    return engine.evidencePoints.map((t) => (t && typeof t === 'object' ? t : { text: String(t) }))
+  if (!engine || typeof engine !== 'object') return []
+  // 字段优先级：evidence > quotes（Harness 同时输出 answer.quotes）> evidencePoints > items。
+  // 多字段同时存在时按稳定 ID 去重，避免同一评论出现两张卡。
+  const sources = [engine.evidence, engine.quotes, engine.evidencePoints, engine.items]
+  const out = []
+  const seen = new Set()
+  for (const source of sources) {
+    if (!Array.isArray(source)) continue
+    for (const raw of source) {
+      const item = normalizeEvidence(raw)
+      if (!item) continue
+      const id = item.commentId ?? item.officialKey ?? item.id
+      const key = id == null || id === '' ? `text:${item.text || item.content || ''}` : `id:${id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(item)
+    }
   }
-  if (Array.isArray(engine.items) && engine.items.length) return engine.items
-  return []
+  return out
+}
+
+function normalizeEvidence(raw) {
+  if (raw == null) return null
+  if (typeof raw === 'string') {
+    const text = raw.trim()
+    return text ? { text, content: text } : null
+  }
+  if (typeof raw !== 'object') return null
+  const content = raw.content ?? raw.text ?? raw.quote ?? raw.review ?? ''
+  const text = raw.text ?? content
+  if (!String(content || text || '').trim() && raw.commentId == null && raw.id == null) return null
+  return {
+    ...raw,
+    commentId: raw.commentId ?? raw.id,
+    text: String(text || ''),
+    content: String(content || text || '')
+  }
 }
 
 /** 老回答没有 sections 数组，但有 impact / causes / actions 三段：拼成同样的卡片结构 */

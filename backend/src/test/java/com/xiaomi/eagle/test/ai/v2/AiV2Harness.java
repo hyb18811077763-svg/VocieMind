@@ -88,7 +88,8 @@ final class AiV2Harness {
         service = new AiRequestService(store, journal, sessionGate, routeGate, drafts, pinner, sink, registry);
         kernel = new AiExecutionKernel(store, journal, sink, engine, facts, routeGate, answerGate, drafts,
                 pinner, registry, Instant::now, Duration.ofMinutes(15), 1);
-        executor = new AiRequestExecutor(store, kernel, journal, sessionGate, workers);
+        executor = new AiRequestExecutor(store, kernel, journal, sessionGate, workers,
+                new com.xiaomi.eagle.ai.v2.AiWorkerIdentity(), 60, 10);
         service.setDispatcher(executor::submit);
     }
 
@@ -134,19 +135,22 @@ final class AiV2Harness {
         record.setOwnerHash(OWNER);
         record.setSessionId("session-" + requestId);
         record.setRequestId(requestId);
-        record.setQuestion("最近的负向反馈怎么样");
+        record.setQuestion("整体最近的负向反馈怎么样");
         record.setLocale("zh-CN");
         record.setDigest("digest-" + requestId);
         record.setBusinessDate(BUSINESS_DATE.toString());
         record.setSnapshotVersion("cfg-1");
         record.setRouteHintJson(RouteHints.encode(new AiV2Models.RouteIntent(
-                "最近的负向反馈怎么样", "OVERVIEW", null, null, null, null, null, false)));
+                "整体最近的负向反馈怎么样", "OVERVIEW", null, null, null, null, null, false)));
         record.setStatus(status);
         record.setCreatedAt(Instant.now());
-        AiRequestRecord stored = store.insert(record);
         if (AiRequestStatus.RUNNING.name().equals(status)) {
-            store.markRunning(stored.getId(), Instant.now());
+            // 模拟上一进程领取后崩溃：租约已过期，供周期回收测试使用。
+            record.setAttempts(1);
+            record.setWorkerId("seed-worker");
+            record.setLeaseExpiresAt(Instant.now().minusSeconds(60));
         }
+        AiRequestRecord stored = store.insert(record);
         return store.findById(stored.getId()).orElseThrow();
     }
 

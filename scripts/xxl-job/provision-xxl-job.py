@@ -3,7 +3,7 @@
 VoiceMind V2.1 调度库与 Spark 执行台账幂等初始化脚本。
 1. 在业务库 voicemind_v3 中幂等建表 spark_gov_job_run（供 voicemind-spark-executor validate 校验与执行权登记）。
 2. 在独立调度库 xxl_job 中创建最小权限账号 xxl_job_user（仅授权 xxl_job.*），并幂等写入：
-   - 3 个执行器组：voicemind-report-executor / voicemind-backend-executor / voicemind-spark-executor
+   - 2 个执行器组：voicemind-backend-executor（单体：报告/采集/对账）/ voicemind-spark-executor（独立治理）
    - 5 个调度作业：周报创建、周报数据就绪巡检、采集周期扫描、正式投影对账、Spark 归档治理
    - 0 个定时日报作业（日报仅保留用户在 AI 助手内按需生成）
 """
@@ -145,8 +145,7 @@ def build_sql() -> str:
     ]
 
     groups = [
-        (1, "voicemind-report-executor", "VoiceMind周报调度器"),
-        (2, "voicemind-backend-executor", "VoiceMind采集与对账器"),
+        (2, "voicemind-backend-executor", "VoiceMind单体调度器（报告/采集/对账）"),
         (3, "voicemind-spark-executor", "VoiceMind治理执行器"),
     ]
     for gid, app_name, title in groups:
@@ -160,8 +159,8 @@ def build_sql() -> str:
     # 只登记本次交付的作业。旧调度项由运维核对归属后停用。
     jobs = [
         # (id, group, desc, sched_type, sched_conf, handler, param, block_strategy, timeout_sec, retry)
-        (1, 1, "VoiceMind周报周期提交", "CRON", "0 30 7 ? * MON", "voicemindWeeklyReportJob", "", "SERIAL_EXECUTION", 120, 1),
-        (2, 1, "VoiceMind周报数据就绪巡检", "FIX_RATE", "30", "voicemindWeeklyReadinessJob", "", "DISCARD_LATER", 60, 0),
+        (1, 2, "VoiceMind周报周期提交", "CRON", "0 30 7 ? * MON", "voicemindWeeklyReportJob", "", "SERIAL_EXECUTION", 120, 1),
+        (2, 2, "VoiceMind周报数据就绪巡检", "FIX_RATE", "30", "voicemindWeeklyReadinessJob", "", "DISCARD_LATER", 60, 0),
         (3, 2, "VoiceMind采集周期扫描", "FIX_RATE", "60", "voicemindCollectScheduleJob", "", "DISCARD_LATER", 90, 0),
         (4, 2, "VoiceMind正式投影周期对账", "CRON", "0 20 3 1 * ?", "voicemindOfficialReconcileJob", "", "SERIAL_EXECUTION", 300, 1),
         (5, 3, "VoiceMind归档Spark治理与Hive分区注册", "CRON", "0 0 */2 * * ?", "voicemindSparkGovernanceJob", "", "SERIAL_EXECUTION", 900, 0),

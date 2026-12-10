@@ -12,12 +12,45 @@ public final class ExecutionBudget {
     private final AiRunContext runContext;
     private final int maxConcurrency;
     private final int maxDepth;
+    /** 为证据补查与最终汇总保留的额度，避免专家把预算吃光后无法收口。 */
+    private final int reservedToolCalls;
+    private final int reservedModelCalls;
     private final AtomicInteger currentDepth = new AtomicInteger(0);
 
     public ExecutionBudget(AiRunContext runContext, int maxConcurrency, int maxDepth) {
+        this(runContext, maxConcurrency, maxDepth, 0, 0);
+    }
+
+    public ExecutionBudget(AiRunContext runContext, int maxConcurrency, int maxDepth,
+                           int reservedToolCalls, int reservedModelCalls) {
         this.runContext = runContext;
         this.maxConcurrency = Math.max(1, maxConcurrency);
         this.maxDepth = Math.max(1, maxDepth);
+        this.reservedToolCalls = Math.max(0, reservedToolCalls);
+        this.reservedModelCalls = Math.max(0, reservedModelCalls);
+    }
+
+    /** 同一执行上下文下调整保留额度（G2 规划使用）。 */
+    public ExecutionBudget withReserve(int tools, int models) {
+        return new ExecutionBudget(runContext, maxConcurrency, maxDepth, tools, models);
+    }
+
+    public int reservedToolCalls() {
+        return reservedToolCalls;
+    }
+
+    public int reservedModelCalls() {
+        return reservedModelCalls;
+    }
+
+    /** 剩余工具额度已触及保留线：只允许证据补查/finalize 继续。 */
+    public boolean toolBudgetAtReserve() {
+        return remainingToolCalls() <= reservedToolCalls;
+    }
+
+    /** 剩余模型额度已触及保留线：只允许最终汇总，不再新增专家。 */
+    public boolean modelBudgetAtReserve() {
+        return remainingModelCalls() <= reservedModelCalls;
     }
 
     public int maxConcurrency() {

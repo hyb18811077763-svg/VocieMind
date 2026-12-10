@@ -1,0 +1,35 @@
+# 测试/演示 Elasticsearch 配置：写入与读取使用同一索引/别名，避免
+# 「写入 eagle-mvp-reviews、AI 读 eagle-mvp-reviews-sandbox」导致首次 T1 别名不存在。
+#
+# 用法（标准步骤）：
+#   1) 启动 ES；2) SPRING_PROFILES_ACTIVE=es-demo ./start-dev.sh --prod
+#   3) 首次导入/reindex 后确认 eagle-mvp-reviews 别名与文档数；
+#   4) 浏览器查询演示护肤精华 A：2026-11-07~2026-11-13 应为 261 条 / 82 条负面 / 31.42%。
+#
+# 该 profile 只用于隔离测试/演示环境；生产仍使用 official-v2 月度索引与独立读写别名。
+eagle:
+  search:
+    es:
+      enabled: true
+      index: eagle-mvp-reviews
+      alias: eagle-mvp-reviews
+      default-dataset-key: ds:美妆:demo
+      read-index: eagle-mvp-reviews
+      read:
+        search: true
+        statistics: true
+        ai: true
+        report: true
+        warning: true
+  query:
+    # 非月度模式：直接查同一个读别名，写入与读取不再分叉。
+    index-prefix: eagle-mvp-reviews
+    read-alias: eagle-mvp-reviews
+    sandbox: false
+    monthly-index: false
+    dataset-key: ds:美妆:demo
+    allowed-dataset-keys: ds:美妆:demo,ds:美妆:official
+  nlp:
+    official:
+      projection:
+        sandbox: false

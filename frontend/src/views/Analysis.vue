@@ -181,7 +181,7 @@ import {
   buildQueryRequest,
   countText,
   defaultFilters,
-  lastFullDays,
+  datasetDefaultWindow,
   metricDisplay
 } from '@/utils/query.mjs'
 
@@ -189,6 +189,7 @@ const route = useRoute()
 const dataset = inject('dataset', ref(null))
 
 const filters = reactive(defaultFilters())
+let dateSelected = false
 // 商品分析页的筛选也是「当前数据」：浮窗提问按这里的范围走
 const askStore = useAskStore()
 const skuOptions = ref([])
@@ -314,12 +315,14 @@ function pickCandidate(sku) {
 }
 
 function onFilter(next) {
+  dateSelected ||= next.from !== filters.from || next.to !== filters.to
   Object.assign(filters, next)
   reloadAll()
 }
 
 function resetFilters() {
-  Object.assign(filters, defaultFilters({ datasetKey: filters.datasetKey }))
+  dateSelected = false
+  Object.assign(filters, defaultFilters({ datasetKey: filters.datasetKey, ...datasetDefaultWindow(dataset.value) }))
   tagIds.value = []
   drillMetricId.value = ''
   if (skuOptions.value.length) {
@@ -451,6 +454,7 @@ function applyRouteQuery() {
   const from = read('from') || read('startDate')
   const to = read('to') || read('endDate')
   if (from && to) {
+    dateSelected = true
     filters.from = from.slice(0, 10)
     filters.to = shiftDay(to.slice(0, 10), 1)
     touched = true
@@ -512,12 +516,8 @@ async function bootstrap() {
     const flat = flattenTags(Array.isArray(tree) ? tree : tree?.children || tree?.tags || [])
     tagOptions.value = flat.slice(0, 500)
   }
-  const fromQuery = applyRouteQuery()
-  if (!fromQuery) {
-    const { from, to } = lastFullDays(7)
-    filters.from = from
-    filters.to = to
-  }
+  applyRouteQuery()
+  if (!dateSelected) Object.assign(filters, datasetDefaultWindow(dataset.value))
   if (!filters.value && skuOptions.value.length) {
     filters.kind = 'SKU'
     filters.value = skuOptions.value[0].code || skuOptions.value[0].sku
@@ -532,6 +532,15 @@ watch(
   }
 )
 
+watch(dataset, (d) => {
+  if (!d?.datasetKey) return
+  const previousDataset = filters.datasetKey
+  const window = datasetDefaultWindow(d)
+  const changedWindow = !dateSelected && (filters.from !== window.from || filters.to !== window.to)
+  filters.datasetKey = d.datasetKey
+  if (changedWindow) Object.assign(filters, window)
+  if (filters.value && (previousDataset !== d.datasetKey || changedWindow)) reloadAll()
+})
 onMounted(bootstrap)
 onBeforeUnmount(() => {
   epoch += 1

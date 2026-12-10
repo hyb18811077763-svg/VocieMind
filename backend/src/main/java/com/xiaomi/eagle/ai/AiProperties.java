@@ -30,13 +30,13 @@ public class AiProperties {
     /** agent 问答开关；关闭后问答直接走规则，报告说明仍可用 AgentScope。 */
     private boolean agentEnabled = true;
     /** 单次请求里模型+工具的总预算；排队时间也计入。 */
-    private long modelBudgetMs = 20000;
-    /** 整次 HTTP 请求上限，给落库和兜底留 5 秒。 */
-    private long requestTimeoutMs = 25000;
+    private long modelBudgetMs = 45000;
+    /** 整次 HTTP 请求上限，给落库和兜底留余量。 */
+    private long requestTimeoutMs = 55000;
     /** 实际业务工具调用上限，失败/参数错误也计数。 */
-    private int maxToolCalls = 3;
-    /** 最多模型推理请求次数；达到后只用规则兜底。 */
-    private int maxModelCalls = 4;
+    private int maxToolCalls = 6;
+    /** 最多模型推理请求次数（含阶段一草案与阶段二主控/子专家协同）；达到后走确定性汇总兜底。 */
+    private int maxModelCalls = 12;
     private int concurrency = 4;
     private int queueCapacity = 16;
     private long queueWaitMs = 1000;

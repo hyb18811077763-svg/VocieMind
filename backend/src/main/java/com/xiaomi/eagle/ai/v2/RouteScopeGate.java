@@ -43,6 +43,31 @@ public class RouteScopeGate {
         this.maxRangeDays = maxRangeDays <= 0 ? 92 : maxRangeDays;
     }
 
+    /** 增量授权升级或从 G2 冻结范围签发不可变执行计划 RoutePlan v1。 */
+    public com.xiaomi.eagle.ai.v2.harness.RoutePlan approvePlan(
+            AiV2Models.PinnedRoute pinned,
+            com.xiaomi.eagle.ai.v2.harness.ExecutionBudget budget,
+            boolean onDemandReportIntent) {
+        if (pinned == null || !pinned.pinnedContext()) {
+            throw new IllegalStateException("未冻结有效 QueryContext，拒绝签发 RoutePlan");
+        }
+        return com.xiaomi.eagle.ai.v2.harness.RoutePlanPlanner.plan(pinned, budget, onDemandReportIntent);
+    }
+
+    /** 扩权重新审批：再次核验数据集权限后从 RoutePlan vN 升级到 v(N+1)。 */
+    public com.xiaomi.eagle.ai.v2.harness.RoutePlan upgradePlan(
+            com.xiaomi.eagle.ai.v2.harness.RoutePlan current,
+            java.util.Set<com.xiaomi.eagle.ai.v2.harness.ExpertRole> extraExperts,
+            java.util.Set<String> extraTools,
+            boolean grantWrite,
+            String reason) {
+        if (current == null || current.pinnedRoute() == null) {
+            throw new IllegalStateException("缺少当前 RoutePlan，无法升级授权");
+        }
+        authorizeOnly(current.pinnedRoute().intent());
+        return current.upgradeToV2(extraExperts, extraTools, grantWrite, reason);
+    }
+
     /** 提交阶段只做授权预检：越权必须在 HTTP 层 403，不能先收单再后台失败。 */
     public String authorizeOnly(AiV2Models.RouteIntent intent) {
         return products.authorize(intent == null ? null : intent.datasetKey());
@@ -62,8 +87,13 @@ public class RouteScopeGate {
 
         AiProductScopePort.Resolution resolution = resolveScope(base);
 
-        // 无商品：先确认时间窗合法（可能是问题里的「最近 500 天」），再返回 context=null 的范围
+        // 无商品：先确认时间窗合法（可能是问题里的「最近 500 天」），再返回 context=null 的范围。
+        // ③ 明确问指标/原因/趋势/证据但没有商品时，G2 返回具体追问，不拿全盘数据冒充该商品。
         if (resolution == null) {
+            if (requiresExplicitProduct(base.question())) {
+                return AiV2Models.RouteGateResult.rejected(AiV2Models.Rejection.clarification(
+                        "SKU_MISSING", "请指定要查询的商品（SKU、商品名、系列或别名），我再按该范围取数", List.of()));
+            }
             WindowDecision decision = decide(base, false);
             if (!decision.ok()) {
                 return AiV2Models.RouteGateResult.rejected(AiV2Models.Rejection.clarification(
@@ -87,6 +117,12 @@ public class RouteScopeGate {
                     resolution.reason() == null ? "未找到该商品" : resolution.reason(), candidates));
         }
 
+        // ③ 分析类意图若既没有页面/显式日期，也没有问句可解析时间，先补问时间，避免默认窗掩盖范围歧义。
+        if (requiresExplicitRange(base.question()) && pageRange(base) == null
+                && !QuestionScope.parse(base.question(), today.get()).resolved()) {
+            return AiV2Models.RouteGateResult.rejected(AiV2Models.Rejection.clarification(
+                    "DATE_MISSING", "请补充要分析的时间范围（例如 2026-11-07 至 2026-11-13，或最近7天）", List.of()));
+        }
         WindowDecision decision = decide(base, true);
         if (!decision.ok()) {
             return AiV2Models.RouteGateResult.rejected(AiV2Models.Rejection.clarification(
@@ -214,8 +250,11 @@ public class RouteScopeGate {
         DateRange page = pageRange(intent);
         if (question.resolved()) {
             DateRange asked = new DateRange(question.window().start(), question.window().end());
-            // 只有「问的是具体某天/某段 + 页面明确锁定了另一段」才要求确认；
-            // 相对时间（本周/最近 7 天）与页面默认窗不一致属正常，按问句算。
+            // ③ 页面显式锁定的 from/to 是用户本轮选择，优先于问句里的相对时间（最近7天/本周）；
+            // 只有问句给出「具体某天/某段」与页面冲突时才要求确认。
+            if (!question.absolute() && intent.rangeLocked() && page != null) {
+                return validated(page.start(), page.end());
+            }
             if (question.absolute() && intent.rangeLocked() && page != null && !page.equals(asked)) {
                 return WindowDecision.error("SCOPE_CONFLICT", "问题里的日期是 " + asked.start() + " ~ "
                         + asked.end() + "，页面筛选是 " + page.start() + " ~ " + page.end()
@@ -231,6 +270,33 @@ public class RouteScopeGate {
         }
         LocalDate end = today.get().minusDays(1);
         return validated(end.minusDays(6), end);
+    }
+
+    /** 分析类问题需要明确时间范围；问句里的「最近7天」等可解析时间不在此列。 */
+    private static boolean requiresExplicitRange(String question) {
+        if (question == null || question.isBlank()) {
+            return false;
+        }
+        return question.contains("趋势") || question.contains("对比") || question.contains("原因")
+                || question.contains("为什么") || question.contains("异常") || question.contains("风险")
+                || question.contains("排行") || question.contains("证据");
+    }
+
+    /** 问的是具体商品指标/分析，而不是「整体/全盘」时，缺商品必须补问。 */
+    private static boolean requiresExplicitProduct(String question) {
+        if (question == null || question.isBlank()) {
+            return false;
+        }
+        String q = question;
+        boolean metricSpecific = q.contains("差评率") || q.contains("好评率") || q.contains("负面率")
+                || q.contains("评论量") || q.contains("多少条") || q.contains("原因")
+                || q.contains("为什么") || q.contains("趋势") || q.contains("原话")
+                || q.contains("证据") || q.contains("排行") || q.contains("对比")
+                || q.contains("风险") || q.contains("异常") || q.contains("反馈")
+                || q.contains("评价") || q.contains("口碑") || q.contains("表现") || q.contains("情况");
+        boolean wholeDataset = q.contains("整体") || q.contains("全盘") || q.contains("所有商品")
+                || q.contains("全部商品") || q.contains("大盘");
+        return metricSpecific && !wholeDataset;
     }
 
     /** 页面带来的范围：from/to 视为用户明确锁定；只有单日 date 时按「截至该日的默认窗」解释。 */

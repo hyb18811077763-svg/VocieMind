@@ -38,7 +38,8 @@ public final class AiV2Models {
     public record SubmitCommand(String sessionId, String requestId, String question, String locale,
                                 LocalDate businessDate, String sku, String datasetKey,
                                 String contextJson, String draftId, Long draftVersion,
-                                LocalDate from, LocalDate to, List<String> platforms) {
+                                LocalDate from, LocalDate to, List<String> platforms,
+                                String callerUser) {
 
         public SubmitCommand {
             question = question == null ? "" : question.trim();
@@ -50,6 +51,16 @@ public final class AiV2Models {
             platforms = platforms == null ? List.of()
                     : platforms.stream().filter(item -> item != null && !item.isBlank())
                     .map(String::trim).distinct().toList();
+            callerUser = callerUser == null || callerUser.isBlank() ? null : callerUser.trim();
+        }
+
+        /** 兼容 13 参构造：未显式传入 callerUser。 */
+        public SubmitCommand(String sessionId, String requestId, String question, String locale,
+                             LocalDate businessDate, String sku, String datasetKey,
+                             String contextJson, String draftId, Long draftVersion,
+                             LocalDate from, LocalDate to, List<String> platforms) {
+            this(sessionId, requestId, question, locale, businessDate, sku, datasetKey, contextJson,
+                    draftId, draftVersion, from, to, platforms, null);
         }
 
         /** 兼容旧调用：没有结构化日期段/平台时等价于「只带 businessDate」。 */
@@ -57,17 +68,17 @@ public final class AiV2Models {
                              LocalDate businessDate, String sku, String datasetKey,
                              String contextJson, String draftId, Long draftVersion) {
             this(sessionId, requestId, question, locale, businessDate, sku, datasetKey, contextJson,
-                    draftId, draftVersion, null, null, List.of());
+                    draftId, draftVersion, null, null, List.of(), null);
         }
 
         public SubmitCommand withSku(String nextSku) {
             return new SubmitCommand(sessionId, requestId, question, locale, businessDate, nextSku, datasetKey,
-                    contextJson, draftId, draftVersion, from, to, platforms);
+                    contextJson, draftId, draftVersion, from, to, platforms, callerUser);
         }
 
         public SubmitCommand withQuestion(String nextQuestion) {
             return new SubmitCommand(sessionId, requestId, nextQuestion, locale, businessDate, sku, datasetKey,
-                    contextJson, draftId, draftVersion, from, to, platforms);
+                    contextJson, draftId, draftVersion, from, to, platforms, callerUser);
         }
 
         /** 调用方显式给了结构化日期段（而不是只有单日 date）。 */
@@ -241,10 +252,20 @@ public final class AiV2Models {
     public record EngineRequest(String requestId, String ownerHash, String sessionId, String question,
                                 LocalDate businessDate, String contextJson, String history,
                                 LocalDate pinnedFrom, LocalDate pinnedTo, List<String> pinnedPlatforms,
-                                PinnedRoute pinnedRoute) {
+                                PinnedRoute pinnedRoute,
+                                com.xiaomi.eagle.ai.v2.harness.RoutePlan routePlan) {
 
         public EngineRequest {
             pinnedPlatforms = pinnedPlatforms == null ? List.of() : List.copyOf(pinnedPlatforms);
+        }
+
+        /** 兼容 11 参构造：未显式传入 G2 签发的 RoutePlan。 */
+        public EngineRequest(String requestId, String ownerHash, String sessionId, String question,
+                             LocalDate businessDate, String contextJson, String history,
+                             LocalDate pinnedFrom, LocalDate pinnedTo, List<String> pinnedPlatforms,
+                             PinnedRoute pinnedRoute) {
+            this(requestId, ownerHash, sessionId, question, businessDate, contextJson, history,
+                    pinnedFrom, pinnedTo, pinnedPlatforms, pinnedRoute, null);
         }
 
         /** 兼容 10 参构造：未显式传入 PinnedRoute。 */
@@ -252,14 +273,14 @@ public final class AiV2Models {
                              LocalDate businessDate, String contextJson, String history,
                              LocalDate pinnedFrom, LocalDate pinnedTo, List<String> pinnedPlatforms) {
             this(requestId, ownerHash, sessionId, question, businessDate, contextJson, history,
-                    pinnedFrom, pinnedTo, pinnedPlatforms, null);
+                    pinnedFrom, pinnedTo, pinnedPlatforms, null, null);
         }
 
         /** 兼容旧构造：没有冻结范围（旧链路/测试）。 */
         public EngineRequest(String requestId, String ownerHash, String sessionId, String question,
                              LocalDate businessDate, String contextJson, String history) {
             this(requestId, ownerHash, sessionId, question, businessDate, contextJson, history,
-                    null, null, List.of(), null);
+                    null, null, List.of(), null, null);
         }
 
         public boolean pinned() {
@@ -278,7 +299,8 @@ public final class AiV2Models {
                                Map<String, Object> metrics, List<Map<String, Object>> chartSeries,
                                Set<String> allowedNumbers, List<ConditionalOutcome> conditionals,
                                List<String> missingData, String metricContractVersion, String resultVersion,
-                               String fallbackReason, LocalDate scopeFrom, LocalDate scopeTo) {
+                               String fallbackReason, LocalDate scopeFrom, LocalDate scopeTo,
+                               com.xiaomi.eagle.contract.api.ReportContractDtos.OnDemandReportRequest pendingOnDemandReport) {
 
         public EngineAnswer {
             answer = answer == null ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(answer));
@@ -292,6 +314,18 @@ public final class AiV2Models {
             narrative = narrative == null ? NarrativeDraft.of("", "unknown") : narrative;
         }
 
+        /** 兼容 16 参构造：不含待 G4 验收的按需报告候选。 */
+        public EngineAnswer(NarrativeDraft narrative, String provider, String status,
+                            Map<String, Object> answer, Set<String> taskIds, List<String> evidenceIds,
+                            Map<String, Object> metrics, List<Map<String, Object>> chartSeries,
+                            Set<String> allowedNumbers, List<ConditionalOutcome> conditionals,
+                            List<String> missingData, String metricContractVersion, String resultVersion,
+                            String fallbackReason, LocalDate scopeFrom, LocalDate scopeTo) {
+            this(narrative, provider, status, answer, taskIds, evidenceIds, metrics, chartSeries,
+                    allowedNumbers, conditionals, missingData, metricContractVersion, resultVersion,
+                    fallbackReason, scopeFrom, scopeTo, null);
+        }
+
         /** 兼容旧构造：未声明查询窗口 = 无法证明与冻结范围一致。 */
         public EngineAnswer(NarrativeDraft narrative, String provider, String status,
                             Map<String, Object> answer, Set<String> taskIds, List<String> evidenceIds,
@@ -301,20 +335,27 @@ public final class AiV2Models {
                             String fallbackReason) {
             this(narrative, provider, status, answer, taskIds, evidenceIds, metrics, chartSeries,
                     allowedNumbers, conditionals, missingData, metricContractVersion, resultVersion,
-                    fallbackReason, null, null);
+                    fallbackReason, null, null, null);
         }
 
         /** 换掉「引擎原始回答体」：旧正文/旧图表/旧证据要按可信口径重建时用。 */
         public EngineAnswer withAnswer(Map<String, Object> next) {
             return new EngineAnswer(narrative, provider, status, next, taskIds, evidenceIds, metrics,
                     chartSeries, allowedNumbers, conditionals, missingData, metricContractVersion,
-                    resultVersion, fallbackReason, scopeFrom, scopeTo);
+                    resultVersion, fallbackReason, scopeFrom, scopeTo, pendingOnDemandReport);
         }
 
         public EngineAnswer withNarrative(NarrativeDraft next) {
             return new EngineAnswer(next, provider, status, answer, taskIds, evidenceIds, metrics, chartSeries,
                     allowedNumbers, conditionals, missingData, metricContractVersion, resultVersion,
-                    fallbackReason, scopeFrom, scopeTo);
+                    fallbackReason, scopeFrom, scopeTo, pendingOnDemandReport);
+        }
+
+        public EngineAnswer withPendingOnDemandReport(
+                com.xiaomi.eagle.contract.api.ReportContractDtos.OnDemandReportRequest pending) {
+            return new EngineAnswer(narrative, provider, status, answer, taskIds, evidenceIds, metrics, chartSeries,
+                    allowedNumbers, conditionals, missingData, metricContractVersion, resultVersion,
+                    fallbackReason, scopeFrom, scopeTo, pending);
         }
     }
 

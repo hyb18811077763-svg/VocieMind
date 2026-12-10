@@ -150,7 +150,7 @@
         <h3>总揽说明</h3>
         <p v-if="aiSummary">{{ aiSummary }}</p>
         <div v-else class="summary__empty">
-          该日尚未生成日报，以下是统计接口给出的当日排行；需要一段 AI 总揽说明时，点上方「生成日报」。
+          该日尚未生成日报，当前展示统计接口的当日排行。可在报告中心选择日期和商品，再到 AI 助手生成日报。
         </div>
       </section>
 

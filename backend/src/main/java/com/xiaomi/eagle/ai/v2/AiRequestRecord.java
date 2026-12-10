@@ -39,6 +39,10 @@ public final class AiRequestRecord {
     private volatile int attempts;
     private volatile Instant startedAt;
     private volatile Instant finishedAt;
+    /** 领取该请求的进程身份；每次进程启动生成，空表示旧版本/未领取。 */
+    private volatile String workerId;
+    /** 执行租约到期时间；只有该 worker 在此时间前可以续租与提交终态。 */
+    private volatile Instant leaseExpiresAt;
 
     public AiRequestRecord() {
     }
@@ -70,6 +74,8 @@ public final class AiRequestRecord {
         copy.attempts = attempts;
         copy.startedAt = startedAt;
         copy.finishedAt = finishedAt;
+        copy.workerId = workerId;
+        copy.leaseExpiresAt = leaseExpiresAt;
         return copy;
     }
 
@@ -279,5 +285,21 @@ public final class AiRequestRecord {
 
     public void setFinishedAt(Instant finishedAt) {
         this.finishedAt = finishedAt;
+    }
+
+    public String getWorkerId() {
+        return workerId;
+    }
+
+    public void setWorkerId(String workerId) {
+        this.workerId = workerId;
+    }
+
+    public Instant getLeaseExpiresAt() {
+        return leaseExpiresAt;
+    }
+
+    public void setLeaseExpiresAt(Instant leaseExpiresAt) {
+        this.leaseExpiresAt = leaseExpiresAt;
     }
 }

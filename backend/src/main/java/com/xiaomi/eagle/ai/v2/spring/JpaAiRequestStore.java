@@ -63,6 +63,52 @@ public class JpaAiRequestStore implements AiRequestStore {
 
     @Override
     @Transactional
+    public Optional<AiRequestRecord> claim(String id, String workerId, Instant now, Instant leaseUntil) {
+        int claimed = repository.claim(id, workerId, now, leaseUntil);
+        if (claimed <= 0) {
+            return Optional.empty();
+        }
+        // 同事务内回读，拿到本次领取后的确切 attempts（执行代次）。
+        return repository.findById(id).map(this::toRecord)
+                .filter(record -> workerId != null && workerId.equals(record.getWorkerId()));
+    }
+
+    @Override
+    @Transactional
+    public boolean renew(String id, String workerId, int generation, Instant now, Instant leaseUntil) {
+        // now 仅用于调用方语义一致性；数据库条件更新内部使用 CURRENT_TIMESTAMP 裁决。
+        return repository.renew(id, workerId, generation, leaseUntil) > 0;
+    }
+
+    @Override
+    @Transactional
+    public boolean finishClaimed(String id, String workerId, int generation, String state, String errorCode,
+                                 String reason, String answerJson, Integer modelCalls, Integer toolCalls,
+                                 Instant finishedAt) {
+        return repository.finishClaimed(id, workerId, generation, state, errorCode, reason, answerJson,
+                modelCalls, toolCalls, finishedAt) > 0;
+    }
+
+    @Override
+    @Transactional
+    public boolean reclaimExpired(String id, Instant now, String errorCode, String reason) {
+        return repository.reclaimExpired(id, now, errorCode, reason) > 0;
+    }
+
+    @Override
+    public List<AiRequestRecord> findExpiredRunning(Instant now, int limit) {
+        return repository.findExpiredRunning(now, PageRequest.of(0, Math.max(1, limit)))
+                .stream().map(this::toRecord).toList();
+    }
+
+    @Override
+    public List<AiRequestRecord> findDispatchablePending(Instant now, int limit) {
+        return repository.findDispatchablePending(PageRequest.of(0, Math.max(1, limit)))
+                .stream().map(this::toRecord).toList();
+    }
+
+    @Override
+    @Transactional
     public boolean finish(String id, String state, String errorCode, String reason, String answerJson,
                           Integer modelCalls, Integer toolCalls, Instant finishedAt) {
         return repository.finish(id, state, errorCode, reason, answerJson, modelCalls, toolCalls, finishedAt) > 0;
@@ -108,6 +154,8 @@ public class JpaAiRequestStore implements AiRequestStore {
         record.setAttempts(entity.getAttempts());
         record.setStartedAt(entity.getStartedAt());
         record.setFinishedAt(entity.getFinishedAt());
+        record.setWorkerId(entity.getWorkerId());
+        record.setLeaseExpiresAt(entity.getLeaseExpiresAt());
         return record;
     }
 
@@ -138,6 +186,8 @@ public class JpaAiRequestStore implements AiRequestStore {
         entity.setAttempts(record.getAttempts());
         entity.setStartedAt(record.getStartedAt());
         entity.setFinishedAt(record.getFinishedAt());
+        entity.setWorkerId(record.getWorkerId());
+        entity.setLeaseExpiresAt(record.getLeaseExpiresAt());
         return entity;
     }
 }

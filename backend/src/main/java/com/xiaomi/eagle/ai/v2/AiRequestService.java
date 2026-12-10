@@ -46,6 +46,7 @@ public class AiRequestService {
     private final AiActiveRunRegistry registry;
     private final Supplier<Instant> clock;
     private final boolean deferNaturalDraftDiscard;
+    private final Consumer<String> distributedCancel;
 
     /** 由装配层注入（executor::submit）；测试可注入同步/计数实现。 */
     private volatile Consumer<String> dispatcher = id -> {
@@ -67,6 +68,14 @@ public class AiRequestService {
                             RouteScopeGate routeGate, AiRouteDraftStore drafts, AiConfigPinner pinner,
                             AiResultSink sink, AiActiveRunRegistry registry, Supplier<Instant> clock,
                             boolean deferNaturalDraftDiscard) {
+        this(store, journal, sessionGate, routeGate, drafts, pinner, sink, registry,
+                clock, deferNaturalDraftDiscard, id -> {});
+    }
+
+    public AiRequestService(AiRequestStore store, AiEventJournal journal, AiSessionGate sessionGate,
+                            RouteScopeGate routeGate, AiRouteDraftStore drafts, AiConfigPinner pinner,
+                            AiResultSink sink, AiActiveRunRegistry registry, Supplier<Instant> clock,
+                            boolean deferNaturalDraftDiscard, Consumer<String> distributedCancel) {
         this.store = store;
         this.journal = journal;
         this.sessionGate = sessionGate;
@@ -77,6 +86,7 @@ public class AiRequestService {
         this.registry = registry;
         this.clock = clock == null ? Instant::now : clock;
         this.deferNaturalDraftDiscard = deferNaturalDraftDiscard;
+        this.distributedCancel = distributedCancel;
     }
 
     public void setDispatcher(Consumer<String> dispatcher) {
@@ -89,6 +99,7 @@ public class AiRequestService {
      */
     public AiV2Models.Submission submit(String ownerHash, AiV2Models.SubmitCommand command) {
         validate(ownerHash, command);
+        // ① G1 以提交内容摘要识别同一请求的幂等重试。
         String digest = AiV2Exception.digest(command);
 
         Optional<AiRequestRecord> existing = store.findByOwnerAndRequestId(ownerHash, command.requestId());
@@ -100,6 +111,7 @@ public class AiRequestService {
         // G2 授权预检：数据集越权必须立刻 403（BusinessException 直接冒泡）。
         String datasetKey = routeGate.authorizeOnly(intent);
 
+        // ② 按会话限制并行提交，避免两个请求同时改写会话上下文。
         if (!sessionGate.acquire(ownerHash, command.sessionId(), command.requestId())) {
             throw AiV2Exception.conflict("SESSION_BUSY", "该会话已有进行中的请求，请先等待或取消");
         }
@@ -123,6 +135,7 @@ public class AiRequestService {
 
             AiConfigPinner.Pinned pinned = pinner.pin();
             AiRequestRecord record = newRecord(ownerHash, command, digest, resolvedIntent, claimed, pinned);
+            // ③ 先落库，再提交给异步执行器。
             record = store.insert(record);
             inserted = true;
             try {
@@ -165,6 +178,8 @@ public class AiRequestService {
         if (registry != null) {
             registry.cancel(ownerHash, requestId, code);
         }
+        // ① 校验归属且数据库取消成功后，才广播唯一的内部主键。
+        distributedCancel.accept(record.getId());
         sink.finish(record, AiRequestStatus.CANCELLED.name(), code, "用户取消");
         journal.appendTerminal(record.getId(), record.getSessionId(), "cancelled", message(code, "已停止生成"));
         log.info("ai.v2 cancel requestId={} session={} code={}", requestId, record.getSessionId(), code);
@@ -181,35 +196,53 @@ public class AiRequestService {
     }
 
     /**
-     * 进程重启恢复：
-     * <ul>
-     *   <li>RUNNING 无法证明工具没有副作用，统一 FAILED(INTERRUPTED) 并写可解释终态；</li>
-     *   <li>PENDING 从未执行，安全重跑（重新入队）。</li>
-     * </ul>
+     * 启动恢复：只重新分派 PENDING，并回收「租约已过期」的 RUNNING。
+     *
+     * <p>不再无差别失败 RUNNING：滚动重启时其他副本仍在有效租约内执行，必须继续跑。
+     * 无租约的历史 RUNNING 不在此处自动终结，留待迁移对账，避免旧进程还在写时被误判。
      */
     public AiV2Models.RecoveryReport recoverOnStartup() {
+        return recoverOnce();
+    }
+
+    /** 周期恢复入口：受限批次扫描过期 RUNNING，再分派 PENDING。 */
+    public AiV2Models.RecoveryReport recoverOnce() {
+        long started = System.currentTimeMillis();
         Instant now = clock.get();
-        int interrupted = 0;
-        for (AiRequestRecord record : store.findByStatus(AiRequestStatus.RUNNING.name(), 200)) {
-            boolean changed = store.finish(record.getId(), AiRequestStatus.FAILED.name(), "INTERRUPTED",
-                    "进程重启，运行中的请求无法安全恢复", null, record.getModelCalls(), record.getToolCalls(), now);
-            if (changed) {
-                interrupted++;
-                journal.appendTerminal(record.getId(), record.getSessionId(), "failed",
-                        message("INTERRUPTED", "服务重启导致本次运行中断，请用新的 requestId 重试"));
-                sink.finish(record, AiRequestStatus.FAILED.name(), "INTERRUPTED",
-                        "进程重启，运行中的请求无法安全恢复");
-            }
+        int interrupted = reclaimExpired(now, 50);
+        int reclaimed = dispatchPending(now, 50);
+        long elapsed = System.currentTimeMillis() - started;
+        if (interrupted > 0 || reclaimed > 0 || elapsed > 1000L) {
+            log.info("ai.v2 recover interrupted={} reclaimed={} durationMs={}", interrupted, reclaimed, elapsed);
         }
+        return new AiV2Models.RecoveryReport(interrupted, reclaimed);
+    }
+
+    private int reclaimExpired(Instant now, int limit) {
+        int interrupted = 0;
+        for (AiRequestRecord record : store.findExpiredRunning(now, limit)) {
+            String reason = "执行租约过期，原执行者已无法安全继续";
+            // ④ 只有 reclaim CAS 成功的实例写唯一 failed 终态；对外仍用内部 UUID + 公开 requestId 契约。
+            boolean changed = store.reclaimExpired(record.getId(), now, "INTERRUPTED", reason);
+            if (!changed) {
+                continue;
+            }
+            interrupted++;
+            AiRequestRecord current = store.findById(record.getId()).orElse(record);
+            sink.finish(current, AiRequestStatus.FAILED.name(), "INTERRUPTED", reason);
+            journal.appendTerminal(current.getId(), current.getSessionId(), "failed",
+                    message("INTERRUPTED", "执行租约过期，本次运行已中断；请用新的 requestId 重试"));
+        }
+        return interrupted;
+    }
+
+    private int dispatchPending(Instant now, int limit) {
         int reclaimed = 0;
-        for (AiRequestRecord record : store.findByStatus(AiRequestStatus.PENDING.name(), 200)) {
+        for (AiRequestRecord record : store.findDispatchablePending(now, limit)) {
             dispatcher.accept(record.getId());
             reclaimed++;
         }
-        if (interrupted > 0 || reclaimed > 0) {
-            log.info("ai.v2 recover interrupted={} reclaimed={}", interrupted, reclaimed);
-        }
-        return new AiV2Models.RecoveryReport(interrupted, reclaimed);
+        return reclaimed;
     }
 
     public AiV2Models.RequestView view(AiRequestRecord record) {
@@ -327,7 +360,7 @@ public class AiRequestService {
         record.setSku(intent.sku());
         record.setDatasetKey(intent.datasetKey());
         record.setContextJson(command.contextJson());
-        record.setRouteHintJson(RouteHints.encode(intent));
+        record.setRouteHintJson(RouteHints.encode(intent, command.callerUser()));
         record.setDraftId(draft == null ? command.draftId() : draft.draftId());
         record.setDraftVersion(draft == null ? command.draftVersion() : Long.valueOf(draft.version()));
         record.setSnapshotVersion(pinned == null ? null : pinned.version());

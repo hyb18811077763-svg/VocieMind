@@ -40,7 +40,7 @@ public class AiRequestSseSupport {
         this.timeoutMs = timeoutMs < 5_000L ? 60_000L : timeoutMs;
     }
 
-    public SseEmitter open(AiV2Models.RequestView view, long afterSeq) {
+    public SseEmitter open(String internalId, AiV2Models.RequestView view, long afterSeq) {
         String requestId = view.requestId();
         SseEmitter emitter = new SseEmitter(timeoutMs);
         AtomicBoolean done = new AtomicBoolean(false);
@@ -66,7 +66,7 @@ public class AiRequestSseSupport {
 
         Runnable cleanup = () -> {
             heartbeat.cancel(false);
-            journal.unsubscribe(requestId, listener);
+            journal.unsubscribe(internalId, listener);
         };
         emitter.onCompletion(() -> {
             done.set(true);
@@ -84,7 +84,7 @@ public class AiRequestSseSupport {
         });
 
         sendSnapshot(emitter, view);
-        journal.subscribe(requestId, afterSeq, listener);
+        journal.subscribe(internalId, afterSeq, listener);
 
         if (!terminalSent.get() && view.terminal()) {
             // 事件日志可能已经被进程重启清空：用持久答案补一条终态，避免客户端永久等待。

@@ -21,6 +21,10 @@ public final class RouteHints {
     }
 
     public static String encode(AiV2Models.RouteIntent intent) {
+        return encode(intent, null);
+    }
+
+    public static String encode(AiV2Models.RouteIntent intent, String callerUser) {
         if (intent == null) {
             return null;
         }
@@ -35,6 +39,9 @@ public final class RouteHints {
         node.put("conditional", intent.conditional());
         // 是否「页面锁定范围」决定问句日期能不能覆盖它，必须一起存：重启后重放不能改变这条语义。
         node.put("rangeLocked", intent.rangeLocked());
+        if (callerUser != null && !callerUser.isBlank()) {
+            node.put("callerUser", callerUser.trim());
+        }
         // 平台筛选必须一起持久化：漏存会让重放/重启后的请求悄悄退回「不限平台」，
         // 数字与用户提交时的筛选就不一致了。
         var platforms = node.putArray("platforms");
@@ -42,6 +49,17 @@ public final class RouteHints {
             intent.platforms().forEach(platforms::add);
         }
         return node.toString();
+    }
+
+    public static String extractCallerUser(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return text(MAPPER.readTree(json), "callerUser");
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public static AiV2Models.RouteIntent decode(String json, AiRequestRecord fallback) {

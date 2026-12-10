@@ -216,6 +216,9 @@ public class V2L6Toolbox {
                 state.markTaskExecuted("TREND_THEN_REASONS");
             }
             state.markTaskExecuted("NEGATIVE_REASON");
+            if (!conditional && state.executedTasks().contains("TREND")) {
+                state.markTaskExecuted("TREND_THEN_REASONS");
+            }
 
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("triggered", true);

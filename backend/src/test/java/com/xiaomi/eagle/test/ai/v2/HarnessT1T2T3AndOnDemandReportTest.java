@@ -11,12 +11,12 @@ import com.xiaomi.eagle.ai.v2.harness.ExecutionMode;
 import com.xiaomi.eagle.ai.v2.harness.ExpertRole;
 import com.xiaomi.eagle.ai.v2.harness.G3ToolSecurityMiddleware;
 import com.xiaomi.eagle.ai.v2.harness.HarnessAnswerEngine;
+import com.xiaomi.eagle.ai.v2.harness.HarnessRuntimeFactory;
 import com.xiaomi.eagle.ai.v2.harness.OnDemandReportPort;
 import com.xiaomi.eagle.ai.v2.harness.ResultRegistry;
 import com.xiaomi.eagle.ai.v2.harness.RoutePlan;
 import com.xiaomi.eagle.ai.v2.harness.RoutePlanPlanner;
-import com.xiaomi.eagle.ai.v2.spring.LegacyAiAnswerEngine;
-import com.xiaomi.eagle.ai.v2.spring.V2ReActAnswerEngine;
+import com.xiaomi.eagle.ai.v2.spring.V2L6Toolbox;
 import com.xiaomi.eagle.ai.v2.spring.V2ToolSession;
 import com.xiaomi.eagle.common.Metrics;
 import com.xiaomi.eagle.contract.api.ReportContractDtos;
@@ -50,6 +50,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
+/**
+ * 单体 Harness 验收：T1 直查、T3 多专家收口、G3 白名单与按需报告候选拼装。
+ * 原生 HarnessAgent 的模型循环由 {@link FakeHarnessController} 替代，避免单测依赖真实模型。
+ */
 class HarnessT1T2T3AndOnDemandReportTest {
 
     private static final LocalDate FROM = LocalDate.of(2026, 11, 18);
@@ -59,7 +63,8 @@ class HarnessT1T2T3AndOnDemandReportTest {
     void t1DirectRunsWithSingleToolCallAndZeroSubagentCalls() {
         MetricService metricService = mockMetricService(100, 90, 20, 10);
         EvidenceService evidenceService = Mockito.mock(EvidenceService.class);
-        HarnessAnswerEngine engine = buildEngine(metricService, evidenceService, null, null);
+        HarnessAnswerEngine engine = buildEngine(metricService, evidenceService, null, null,
+                new FakeHarnessController());
 
         AiV2Models.PinnedRoute pinned = pinnedRoute("OVERVIEW", "昨天 SKU-1 表现怎么样", false);
         AiRunContext ctx = new AiRunContext("req-t1", "owner", "s-t1",
@@ -79,10 +84,11 @@ class HarnessT1T2T3AndOnDemandReportTest {
     }
 
     @Test
-    void t3MultiExpertSharesResultRegistryAndRespectsConditionalTrigger() {
+    void harnessSelectsExpertsSharesResultRegistryAndRespectsConditionalTrigger() {
         MetricService metricService = mockMetricService(120, 100, 40, 10);
         EvidenceService evidenceService = mockEvidenceService();
-        HarnessAnswerEngine engine = buildEngine(metricService, evidenceService, null, null);
+        HarnessAnswerEngine engine = buildEngine(metricService, evidenceService, null, null,
+                new FakeHarnessController());
 
         AiV2Models.PinnedRoute pinned = pinnedRoute("TREND_THEN_REASONS",
                 "最近7天负面趋势，如果明显上涨再查质量原因和风险", true);
@@ -95,8 +101,8 @@ class HarnessT1T2T3AndOnDemandReportTest {
 
         AiV2Models.EngineAnswer ans = engine.answer(req, ctx, state);
 
-        assertEquals("harness-t3_multi_expert", ans.provider());
-        assertEquals("T3_MULTI_EXPERT", ans.answer().get("executionMode"));
+        assertEquals("harness", ans.provider());
+        assertEquals("HARNESS", ans.answer().get("executionMode"));
         assertTrue(ctx.toolCalls() >= 2 && ctx.toolCalls() <= 3);
         assertFalse(ans.evidenceIds().isEmpty());
         assertTrue(ans.taskIds().contains("TREND_THEN_REASONS"));
@@ -124,7 +130,7 @@ class HarnessT1T2T3AndOnDemandReportTest {
     }
 
     @Test
-    void onDemandReportBranchComposesAndPersistsViaActionAgent() {
+    void onDemandReportBranchReturnsCandidateForKernelPersistence() {
         MetricService metricService = mockMetricService(80, 75, 18, 5);
         EvidenceService evidenceService = mockEvidenceService();
         AtomicReference<ReportContractDtos.OnDemandReportRequest> captured = new AtomicReference<>();
@@ -133,7 +139,8 @@ class HarnessT1T2T3AndOnDemandReportTest {
             return new ReportContractDtos.OnDemandReportResponse(
                     11L, 22L, 1, "DAILY", TO, "ds:美妆:demo|sku:SKU-1", "FULL", "digest-1", true);
         };
-        HarnessAnswerEngine engine = buildEngine(metricService, evidenceService, null, reportPort);
+        HarnessAnswerEngine engine = buildEngine(metricService, evidenceService, null, reportPort,
+                new FakeHarnessController());
 
         AiV2Models.PinnedRoute pinned = pinnedRoute("OVERVIEW", "请根据这次分析生成日报", false);
         AiRunContext ctx = new AiRunContext("req-odr", "owner", "s-odr",
@@ -146,26 +153,98 @@ class HarnessT1T2T3AndOnDemandReportTest {
         AiV2Models.EngineAnswer ans = engine.answer(req, ctx, state);
 
         assertEquals("harness-on-demand-report", ans.provider());
-        assertNotNull(captured.get());
-        assertTrue(captured.get().idempotencyKey().startsWith("ondemand:s-odr:req-odr"));
-        assertTrue(ans.answer().get("generatedReport") instanceof Map<?, ?>);
-        assertEquals(22L, ((Map<?, ?>) ans.answer().get("generatedReport")).get("versionId"));
+        assertNotNull(ans.pendingOnDemandReport());
+        assertTrue(ans.pendingOnDemandReport().idempotencyKey().startsWith("ondemand:s-odr:req-odr"));
+        assertFalse(ans.pendingOnDemandReport().metrics().isEmpty());
+        // 单体装配里正式落库由 AiExecutionKernel 在 G4 验收后调用 LocalOnDemandReportPort 完成。
+    }
+
+    @Test
+    void harnessWithVerifiedFactsButNoDraftReturnsPartialDelivery() {
+        MetricService metricService = mockMetricService(120, 100, 40, 10);
+        EvidenceService evidenceService = mockEvidenceService();
+        HarnessAnswerEngine engine = buildEngine(metricService, evidenceService, null, null,
+                new FakeHarnessController(false));
+
+        AiV2Models.PinnedRoute pinned = pinnedRoute("TREND_THEN_REASONS",
+                "最近7天负面趋势和原因", true);
+        AiRunContext ctx = new AiRunContext("req-partial", "owner", "s-partial",
+                System.currentTimeMillis(), 20_000L, 25_000L, 6, 6, null);
+        AiExecutionState state = new AiExecutionState(ctx);
+        AiV2Models.EngineRequest req = new AiV2Models.EngineRequest(
+                "req-partial", "owner", "s-partial", pinned.intent().question(),
+                TO, "", "", FROM, TO, List.of(), pinned);
+
+        AiV2Models.EngineAnswer ans = engine.answer(req, ctx, state);
+
+        assertEquals("harness-partial", ans.provider());
+        assertEquals("PARTIAL", ans.status());
+        assertEquals(120L, ((Number) ans.metrics().get("T")).longValue());
+        assertTrue(ans.missingData().stream().anyMatch(m -> m.contains("HARNESS_PARTIAL_DELIVERY")));
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    /** 用确定性的工具调用替代原生 AgentScope 模型循环，覆盖 Harness 的分流与收口契约。 */
+    private static final class FakeHarnessController extends HarnessRuntimeFactory {
+
+        private final boolean finalize;
+
+        FakeHarnessController() {
+            this(true);
+        }
+
+        FakeHarnessController(boolean finalize) {
+            super(null, null, new ObjectMapper());
+            this.finalize = finalize;
+        }
+
+        @Override
+        public boolean modelReady(AiRunContext ctx) {
+            return true;
+        }
+
+        @Override
+        public boolean runStage2Controller(String controllerPrompt,
+                                           String userInput,
+                                           AiV2Models.PinnedRoute route,
+                                           RoutePlan plan,
+                                           G3ToolSecurityMiddleware g3,
+                                           V2L6Toolbox rawToolbox,
+                                           OnDemandReportPort reportPort,
+                                           ResultRegistry registry,
+                                           AiRunContext ctx,
+                                           AiExecutionState state,
+                                           long timeoutMs) {
+            if (plan.mode() == ExecutionMode.HARNESS) {
+                rawToolbox.getTrend("day");
+                rawToolbox.getNegativeReasons(5);
+            } else {
+                rawToolbox.summarizeMetrics();
+            }
+            if (finalize) {
+                state.finalizeOnce(Map.of(
+                        "answer", "已依据授权范围内的权威指标完成分析。",
+                        "conclusion", "结论：指标与证据一致。",
+                        "evidenceIds", List.copyOf(state.evidenceIds())));
+            }
+            return true;
+        }
     }
 
     private static HarnessAnswerEngine buildEngine(MetricService metricService,
                                                    EvidenceService evidenceService,
                                                    AnalysisSnapshotStore snapshotStore,
-                                                   OnDemandReportPort reportPort) {
+                                                   OnDemandReportPort reportPort,
+                                                   HarnessRuntimeFactory runtimeFactory) {
         MetricsProperties mp = new MetricsProperties();
         mp.setMinSample(20);
         mp.setMinDelta(2.0);
         mp.setCoverageThreshold(0.5);
         MetricPolicy policy = new MetricPolicy(mp);
-        LegacyAiAnswerEngine legacy = Mockito.mock(LegacyAiAnswerEngine.class);
-        V2ReActAnswerEngine react = Mockito.mock(V2ReActAnswerEngine.class);
-        return new HarnessAnswerEngine(null, metricService, policy, evidenceService,
-                new ConditionalTriggerGate(), legacy, react, snapshotStore, reportPort,
-                new ObjectMapper(), 5000L, true);
+        return new HarnessAnswerEngine(runtimeFactory, metricService, policy, evidenceService,
+                new ConditionalTriggerGate(), snapshotStore, reportPort, null,
+                new ObjectMapper(), 5000L, true, true);
     }
 
     private static AiV2Models.PinnedRoute pinnedRoute(String task, String question, boolean conditional) {
@@ -191,7 +270,8 @@ class HarnessT1T2T3AndOnDemandReportTest {
     private static MetricModels.MetricComputation comp(long total, long confirmed, long negative, String rv) {
         long positive = Math.max(0, confirmed - negative);
         MetricModels.MetricSnapshot snap = new MetricModels.MetricSnapshot(
-                total, confirmed, negative, 0L, 0L, 10L, 1000L, QueryDataStatus.OK, List.of(), rv);
+                total, confirmed, negative, 0L, 0L, 10L, 1000L, QueryDataStatus.OK, List.of(), rv,
+                "sdv-" + rv);
         Double nt = Metrics.rate(negative, total);
         Double nc = Metrics.rate(negative, confirmed);
         Double pc = Metrics.rate(positive, confirmed);
@@ -209,34 +289,38 @@ class HarnessT1T2T3AndOnDemandReportTest {
                         com.xiaomi.eagle.metrics.MetricStatus.OK, null, null, null),
                 new MetricModels.MetricValue(MetricContract.MetricId.NEGATIVE, (double) negative, negative,
                         com.xiaomi.eagle.metrics.MetricStatus.OK, null, null, null),
-                new MetricModels.MetricValue(MetricContract.MetricId.UNCONFIRMED, (double) (total - confirmed), total - confirmed,
+                new MetricModels.MetricValue(MetricContract.MetricId.UNCONFIRMED, 0.0, 0L,
                         com.xiaomi.eagle.metrics.MetricStatus.OK, null, null, null),
+                new MetricModels.MetricValue(MetricContract.MetricId.PSI, psi, null,
+                        com.xiaomi.eagle.metrics.MetricStatus.OK, positive, negative, null),
                 new MetricModels.MetricValue(MetricContract.MetricId.RATIO_N_T, nt, null,
                         com.xiaomi.eagle.metrics.MetricStatus.OK, negative, total, null),
                 new MetricModels.MetricValue(MetricContract.MetricId.RATIO_N_C, nc, null,
                         com.xiaomi.eagle.metrics.MetricStatus.OK, negative, confirmed, null),
                 new MetricModels.MetricValue(MetricContract.MetricId.RATIO_P_C, pc, null,
-                        com.xiaomi.eagle.metrics.MetricStatus.OK, positive, confirmed, null),
-                new MetricModels.MetricValue(MetricContract.MetricId.PSI, psi, null,
-                        com.xiaomi.eagle.metrics.MetricStatus.OK, positive - negative, positive + negative, null)
-        );
+                        com.xiaomi.eagle.metrics.MetricStatus.OK, positive, confirmed, null));
+        List<MetricModels.DayPoint> points = List.of(
+                new MetricModels.DayPoint(FROM, total, confirmed, negative));
         return new MetricModels.MetricComputation(
-                null, snap, List.of(), values,
-                List.of(new MetricModels.DayPoint(FROM, total, confirmed, negative)),
-                List.of(),
-                List.of(new MetricModels.TagBucket(1L, "漏液", "包装/漏液", negative, negative)),
-                List.of(new MetricModels.SkuBucket("SKU-1", total, negative)),
-                QueryDataStatus.OK, List.of());
+                new QueryContext("req-1", new QueryScope("ds:美妆:demo", List.of("SKU-1"), List.of(),
+                        new QueryTimeRange(FROM.atStartOfDay(), TO.plusDays(1).atStartOfDay())),
+                        MetricContract.VERSION, "metric-policy-v1",
+                        new QueryBudget(92, 50, 4, 2, 1000, 500, "1m"),
+                        new SearchView("eagle", "eagle", false, List.of(), List.of("eagle"), List.of()),
+                        LocalDateTime.now()),
+                snap,
+                List.of(MetricContract.MetricId.T, MetricContract.MetricId.C, MetricContract.MetricId.N),
+                values, points, List.of(), List.of(), List.of(), QueryDataStatus.OK, List.of());
     }
 
     private static EvidenceService mockEvidenceService() {
-        EvidenceService ev = Mockito.mock(EvidenceService.class);
-        EvidenceService.EvidencePage page = new EvidenceService.EvidencePage(
-                List.of(new EvidenceService.EvidenceItem(
-                        9001L, "off-9001", 1L, "SKU-1", "京东", "负面", -1,
-                        LocalDateTime.of(2026, 11, 20, 10, 0), "瓶口漏液严重", List.of(), List.of(1L))),
-                1L, 1, 5, QueryDataStatus.OK, List.of(), "rv-cur");
-        when(ev.find(any(), any(EvidenceCriteria.class), any())).thenReturn(page);
-        return ev;
+        EvidenceService svc = Mockito.mock(EvidenceService.class);
+        when(svc.find(any(), any(), any())).thenReturn(
+                new EvidenceService.EvidencePage(List.of(
+                        new EvidenceService.EvidenceItem(1L, "official-1", 2L, "SKU-1",
+                                "模拟商城A", "差评", -1, LocalDateTime.of(2026, 11, 20, 10, 0),
+                                "物流太慢，体验不好", List.of(), List.of(59L))),
+                        1L, 1, 5, QueryDataStatus.OK, List.of(), "rv-cur"));
+        return svc;
     }
 }

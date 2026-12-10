@@ -102,7 +102,7 @@ class ReportScopeKeyTest {
     @Test
     void realWorldPayloadBindsReportTypePeriodAndScopeKey() throws Exception {
         when(readiness.check(any())).thenReturn(ReportModels.Readiness.waiting("IMPORT_BATCH", "等待数据"));
-        String body = "{\"reportType\":\"DAILY\",\"period\":\"2026-11-25\","
+        String body = "{\"reportType\":\"WEEKLY\",\"period\":\"2026-11-25\","
                 + "\"scopeKey\":\"ds:美妆:official\"}";
 
         mockMvc.perform(post("/api/ai/report-jobs").contentType(MediaType.APPLICATION_JSON).content(body))
@@ -117,7 +117,7 @@ class ReportScopeKeyTest {
 
     @Test
     void illegalScopeKeyOverHttpIs400() throws Exception {
-        String body = "{\"reportType\":\"DAILY\",\"period\":\"2026-11-25\",\"scopeKey\":\"ds:别家:official\"}";
+        String body = "{\"reportType\":\"WEEKLY\",\"period\":\"2026-11-25\",\"scopeKey\":\"ds:别家:official\"}";
 
         mockMvc.perform(post("/api/ai/report-jobs").contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isBadRequest());

@@ -117,8 +117,24 @@ public class QueryService {
     public SearchView resolveSearchView(QueryTimeRange range) {
         List<YearMonth> months = range.months();
         if (!properties.isMonthlyIndex()) {
-            return new SearchView(properties.effectiveIndexPrefix(), properties.effectiveReadAlias(), false,
-                    months, List.of(properties.effectiveReadAlias()), List.of());
+            String alias = properties.effectiveReadAlias();
+            List<String> targets = new ArrayList<>();
+            List<String> missing = new ArrayList<>();
+            try {
+                if (searchPort.indexExists(alias)) {
+                    targets.add(alias);
+                } else {
+                    missing.add(alias);
+                }
+            } catch (IOException e) {
+                log.warn("索引/别名存在性检查失败 alias={} err={}", alias, e.getMessage());
+                missing.add(alias);
+            }
+            if (!missing.isEmpty()) {
+                log.warn("query.index not ready prefix={} alias={} missing={}",
+                        properties.effectiveIndexPrefix(), alias, missing);
+            }
+            return new SearchView(properties.effectiveIndexPrefix(), alias, false, months, targets, missing);
         }
         List<String> targets = new ArrayList<>();
         List<String> missing = new ArrayList<>();
@@ -134,6 +150,11 @@ public class QueryService {
                 log.warn("索引存在性检查失败 index={} err={}", index, e.getMessage());
                 missing.add(index);
             }
+        }
+        if (!missing.isEmpty()) {
+            // 别名/索引缺失时给出可理解的就绪原因，而不是让上层只看到一串内部指标字段。
+            log.warn("query.index not ready prefix={} alias={} missing={}",
+                    properties.effectiveIndexPrefix(), properties.effectiveReadAlias(), missing);
         }
         return new SearchView(properties.effectiveIndexPrefix(), properties.effectiveReadAlias(), true,
                 months, targets, missing);

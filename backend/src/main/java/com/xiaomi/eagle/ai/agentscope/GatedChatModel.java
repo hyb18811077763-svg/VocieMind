@@ -6,6 +6,7 @@ import io.agentscope.core.model.ChatUsage;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
+import lombok.extern.slf4j.Slf4j;
 import reactor.core.publisher.Flux;
 
 /**
@@ -15,6 +16,7 @@ import reactor.core.publisher.Flux;
  * 这里包在 {@link Model} 外层（AgentScope 的 ChatModelBase.stream 是 final，不能继承覆盖），
  * 由 SDK 每次 generate 调用一次 stream，调用前原子检查取消/截止时间/4 次上限。
  */
+@Slf4j
 public class GatedChatModel implements Model {
 
     /** 预算或取消导致请求被拦：异常类型用于上层区分「降级」与「取消」。 */
@@ -41,7 +43,11 @@ public class GatedChatModel implements Model {
         if (!context.tryStartModelCall()) {
             return Flux.error(new BudgetExceededException("模型调用超出预算或已达上限"));
         }
-        return delegate.stream(messages, tools, options)
+        log.info("ai.model call requestId={} count={}/{}", context.requestId(),
+                context.modelCalls(), context.maxModelCalls());
+        // 最终序列化前补齐 tool_calls 与 tool 响应，避免真实模型返回 400。
+        java.util.List<Msg> safeMessages = ToolMessageProtocol.ensureToolResponses(messages);
+        return delegate.stream(safeMessages, tools, options)
                 .doOnNext(response -> {
                     if (response == null) {
                         return;

@@ -60,6 +60,7 @@ public class AiConversationService {
     private final AiConversationMessageRepository messageRepository;
     private final AiAgentRunRepository runRepository;
     private final BeautyDemoDatasetService datasetService;
+    private final com.xiaomi.eagle.repository.CommentRepository commentRepository;
     private final AiProperties properties;
     private final ObjectMapper objectMapper;
     /** 只用于读当前路由提示词版本：版本变化后旧待澄清计划要求重新确认。 */
@@ -97,12 +98,33 @@ public class AiConversationService {
         }
     }
 
-    /** 真实数据集版本：用 list_version 字段，不再拿日期区间冒充。 */
+    /**
+     * 真实数据集版本：优先用已完成数据集/导入批次的 list_version；
+     * 正式环境没有演示数据集（或空库）时退化为评论水位，绝不因为查不到演示包而让建会话失败。
+     */
     public String datasetVersion() {
-        ViewModels.DatasetView dataset = datasetService.current();
-        String version = dataset == null ? null : dataset.getDatasetVersion();
-        return StringUtils.hasText(version) ? version
-                : "range:" + (dataset == null ? "unknown" : dataset.getStartDate() + "~" + dataset.getEndDate());
+        try {
+            ViewModels.DatasetView dataset = datasetService.current();
+            String version = dataset == null ? null : dataset.getDatasetVersion();
+            if (StringUtils.hasText(version)) {
+                return version;
+            }
+            if (dataset != null && dataset.getStartDate() != null && dataset.getEndDate() != null) {
+                return "range:" + dataset.getStartDate() + "~" + dataset.getEndDate();
+            }
+        } catch (RuntimeException e) {
+            log.info("ai.session dataset version fallback: {}", e.getMessage());
+        }
+        long count;
+        String latest;
+        try {
+            count = commentRepository.count();
+            latest = commentRepository.findFirstByPublishTimeNotNullOrderByPublishTimeDesc()
+                    .map(c -> String.valueOf(c.getPublishTime())).orElse("none");
+        } catch (RuntimeException e) {
+            return "db:unknown";
+        }
+        return "db:" + count + ":last=" + latest;
     }
 
     @Transactional

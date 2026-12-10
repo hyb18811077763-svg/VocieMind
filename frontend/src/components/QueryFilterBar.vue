@@ -87,8 +87,8 @@
     </div>
     <!-- 规则说明收进标题旁提示：默认展示只留可操作字段 -->
     <div class="query-filter__hint">
-      <InfoTip text="时间窗默认最近 7 个完整自然日（不含今天），底层左闭右开、展示含首尾；商品口径四选一，同时给多个后端会直接报错。" />
-      <span>时间窗默认近 7 个完整自然日</span>
+      <InfoTip text="默认使用数据集推荐日期，未提供时使用最近 7 个完整自然日。界面日期含首尾；商品口径四选一，同时给多个后端会直接报错。" />
+      <span>可调整时间范围</span>
     </div>
   </div>
 </template>
@@ -107,7 +107,7 @@ const props = defineProps({
   resolving: { type: Boolean, default: false },
   loading: { type: Boolean, default: false }
 })
-const emit = defineEmits(['change', 'resolve', 'pick-candidate'])
+const emit = defineEmits(['change', 'resolve', 'pick-candidate', 'reset'])
 
 const kinds = [
   { value: 'ALL', label: '全部商品' },

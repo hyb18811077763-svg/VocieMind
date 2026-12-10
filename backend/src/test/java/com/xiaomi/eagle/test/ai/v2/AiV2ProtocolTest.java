@@ -42,8 +42,8 @@ class AiV2ProtocolTest {
     @Test
     void sameRequestIdWithSameContentIsIdempotent() {
         AiV2Harness h = harness();
-        AiV2Models.Submission first = h.submit("s-1", "req-00000001", "最近的负向反馈怎么样");
-        AiV2Models.Submission retry = h.submit("s-1", "req-00000001", "最近的负向反馈怎么样");
+        AiV2Models.Submission first = h.submit("s-1", "req-00000001", "整体最近的负向反馈怎么样");
+        AiV2Models.Submission retry = h.submit("s-1", "req-00000001", "整体最近的负向反馈怎么样");
 
         assertTrue(first.created());
         assertFalse(retry.created(), "同 ID 同内容必须返回原记录");
@@ -56,7 +56,7 @@ class AiV2ProtocolTest {
     @Test
     void sameRequestIdWithDifferentContentConflicts() {
         AiV2Harness h = harness();
-        h.submit("s-1", "req-00000002", "最近的负向反馈怎么样");
+        h.submit("s-1", "req-00000002", "整体最近的负向反馈怎么样");
 
         BusinessException conflict = assertThrows(BusinessException.class,
                 () -> h.submit("s-1", "req-00000002", "换个问题：本周物流差评"));
@@ -77,7 +77,12 @@ class AiV2ProtocolTest {
         assertEquals(409, busy.getCode());
         assertTrue(busy.getMessage().contains("SESSION_BUSY"));
 
+        // 续租只认当前持有者；非持有者不能延长别人的单飞名额。
+        assertTrue(h.sessionGate.renew(AiV2Harness.OWNER, "s-1", "req-00000003", 300));
+        assertFalse(h.sessionGate.renew(AiV2Harness.OWNER, "s-1", "req-other", 300));
+
         // 取消后名额释放，第二个请求可以进来：单飞门只挡进行中的请求。
+        h.sessionGate.release(AiV2Harness.OWNER, "s-1", "req-00000003");
         h.service.cancel(AiV2Harness.OWNER, "req-00000003", "USER_CANCELLED");
         AiV2Models.Submission second = h.submit("s-1", "req-00000004", "第二个问题");
         assertTrue(second.created());
@@ -109,8 +114,10 @@ class AiV2ProtocolTest {
         harnesses.add(h);
         h.engine.block.set(true);
         h.engine.tools = List.of("T001");
-        h.submit("s-1", "req-00000007", "最近的负向反馈怎么样");
+        h.submit("s-1", "req-00000007", "整体最近的负向反馈怎么样");
         assertTrue(h.engine.started.await(3, TimeUnit.SECONDS));
+        // 等执行上下文登记完成再取消，避免全量套件高负载下命中「刚启动尚未登记」的窗口。
+        h.awaitUntil(() -> h.registry.active(AiV2Harness.OWNER, "req-00000007"), 3_000);
 
         AiV2Models.RequestView cancelled = h.service.cancel(AiV2Harness.OWNER, "req-00000007", "USER_CANCELLED");
         assertEquals("CANCELLED", cancelled.state());
@@ -129,7 +136,7 @@ class AiV2ProtocolTest {
     @Test
     void reconnectReplaysSnapshotAndDeduplicatesBySequence() {
         AiV2Harness h = harness();
-        h.submit("s-1", "req-00000008", "最近的负向反馈怎么样");
+        h.submit("s-1", "req-00000008", "整体最近的负向反馈怎么样");
         String id = h.record("req-00000008").getId();
         AiV2Models.RequestView view = h.service.view(h.record("req-00000008"));
         assertTrue(view.terminal(), "终态必须先持久化再给客户端看");
@@ -202,7 +209,7 @@ class AiV2ProtocolTest {
     void unauthorizedDatasetIsRejectedBeforePersisting() {
         AiV2Harness h = harness();
         AiV2Models.SubmitCommand command = new AiV2Models.SubmitCommand("s-1", "req-00000010",
-                "最近的负向反馈怎么样", "zh-CN", AiV2Harness.BUSINESS_DATE, null, "denied-dataset", "", null, null);
+                "整体最近的负向反馈怎么样", "zh-CN", AiV2Harness.BUSINESS_DATE, null, "denied-dataset", "", null, null);
 
         BusinessException forbidden = assertThrows(BusinessException.class,
                 () -> h.service.submit(AiV2Harness.OWNER, command));

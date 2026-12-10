@@ -1,6 +1,6 @@
 <template>
   <div>
-    <!-- 统一筛选：商品解析 / 时间（默认近 7 个完整自然日）/ 平台 -->
+    <!-- 统一筛选：商品解析、数据集日期窗口与平台。 -->
     <QueryFilterBar
       :model-value="filters"
       :sku-options="skuOptions"
@@ -562,7 +562,7 @@ import {
   countText,
   defaultFilters,
   isAllProducts,
-  lastFullDays,
+  datasetDefaultWindow,
   ratioText as rt,
   readinessTagType,
   scopeLabel,
@@ -574,6 +574,7 @@ const router = useRouter()
 const dataset = inject('dataset', ref(null))
 
 const filters = reactive(defaultFilters())
+let dateSelected = false
 // 看板筛选即「当前数据」：浮窗打开时输入框上方要显示这些字段，提问也按它取数
 const askStore = useAskStore()
 const skuOptions = ref([])
@@ -1045,13 +1046,15 @@ function pickCandidate(sku) {
 }
 
 function onFilter(next) {
+  dateSelected ||= next.from !== filters.from || next.to !== filters.to
   Object.assign(filters, next)
   load()
 }
 
-/** 重置 = 回到「当前数据集 · 全部商品 · 全部平台 · 最近 7 个完整自然日」，不挑第一个 SKU */
+/** 重置 = 回到「当前数据集 · 全部商品 · 全部平台 · 推荐日期」，不挑第一个 SKU */
 function resetFilters() {
-  const fresh = defaultFilters({ datasetKey: filters.datasetKey })
+  dateSelected = false
+  const fresh = defaultFilters({ datasetKey: filters.datasetKey, ...datasetDefaultWindow(dataset.value) })
   Object.assign(filters, fresh)
   resolution.value = null
   resolveError.value = ''
@@ -1348,6 +1351,7 @@ function applyRouteQuery() {
   const from = read('from') || read('startDate')
   const to = read('to') || read('endDate')
   if (from && to) {
+    dateSelected = true
     filters.from = from.slice(0, 10)
     // 深链接的 endDate 是「含」，请求是「不含」，所以要 +1 天
     filters.to = shiftDay(to.slice(0, 10), 1)
@@ -1387,11 +1391,7 @@ async function bootstrap() {
   if (fromQuery && filters.value && !isAllProducts(filters)) {
     await resolveCurrent()
   }
-  if (!fromQuery) {
-    const { from, to } = lastFullDays(7)
-    filters.from = from
-    filters.to = to
-  }
+  if (!dateSelected) Object.assign(filters, datasetDefaultWindow(dataset.value))
   await load()
 }
 
@@ -1423,7 +1423,11 @@ watch(dataset, (d) => {
     // ① 切换数据集必须重新查询，不能仅换页头却保留上一份图表。
     const changed = filters.datasetKey !== d.datasetKey
     filters.datasetKey = d.datasetKey
-    if (changed || !topics.value) load()
+    // ② 数据集元数据可能晚于页面挂载。只更新仍处在默认模式的日期。
+    const window = datasetDefaultWindow(d)
+    const changedWindow = !dateSelected && (filters.from !== window.from || filters.to !== window.to)
+    if (changedWindow) Object.assign(filters, window)
+    if (changed || changedWindow || !topics.value) load()
   }
 })
 

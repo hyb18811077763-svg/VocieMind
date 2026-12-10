@@ -206,6 +206,11 @@ export const warningApi = {
  * <p>list 保持数组响应（旧页面 Schedule.vue 仍按数组消费），全局状态单列在 status 里；
  * 所有变更操作显式带管理权限头，不依赖「某处忘了加」。
  */
+export const sparkApi = {
+  health: () => http.get('/spark-executor/health'),
+  runs: () => http.get('/spark-executor/runs')
+}
+
 export const scheduleApi = {
   list: () => http.get('/schedule/cron'),
   status: () => http.get('/schedule/status'),

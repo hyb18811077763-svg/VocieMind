@@ -234,7 +234,11 @@ export function useChatRequest() {
     }
     // 后端确认范围优先于提交前范围；没有就保持 null，UI 不报错
     const confirmed = confirmedScopeOf(data, kind)
-    if (confirmed) confirmedScope.value = confirmed
+    if (confirmed) {
+      confirmedScope.value = confirmed
+      // 实时卡片从收到 route_resolved/scope 起就显示后端已确认范围，不必等 completed 再回填。
+      msg.confirmedScope = confirmed
+    }
     switch (kind) {
       case 'started':
         msg.stage = data?.stage || '已受理'
@@ -300,6 +304,10 @@ export function useChatRequest() {
         msg.charts = answer.charts
         msg.dataStatus = answer.dataStatus
         msg.dataStatusReasons = answer.dataStatusReasons
+        msg.demoSource = answer.demoSource === true
+        msg.partial = answer.partial === true
+        msg.deliveryStatus = answer.deliveryStatus
+        msg.missingItems = answer.missingItems
         // 后端确认的取数窗口（G2 冻结后实际用的起止）：卡片底部「查询范围」用它，
         // 只留两个日期，不把整份 raw 挂在消息上（raw 里还有证据/工具明细）
         const ws = answer.raw?.windowStart || answer.raw?.windowEnd ? answer.raw : null

@@ -80,12 +80,19 @@
         </div>
       </header>
       <main class="eagle-content">
-        <router-view />
+        <div v-if="!appReady" class="eagle-booting" role="status" aria-live="polite">
+          <div class="eagle-booting__card">
+            <span class="eagle-booting__dot" />
+            <b>{{ readinessTitle }}</b>
+            <p>{{ readinessMessage }}</p>
+          </div>
+        </div>
+        <router-view v-else />
       </main>
     </div>
 
-    <!-- 全站 AI 分析师（追问入口）：固定右下角 -->
-    <AiAssistantPanel />
+    <!-- 全站 AI 分析师（追问入口）：数据就绪后再开放，避免在半包数据上提问 -->
+    <AiAssistantPanel v-if="appReady" />
 
     <el-drawer v-model="inboxOpen" title="站内消息" size="400px">
       <div class="inbox-toolbar">
@@ -117,6 +124,7 @@
 
 <script setup>
 import { computed, onMounted, provide, ref, watch } from 'vue'
+import axios from 'axios'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown, Bell, Document } from '@element-plus/icons-vue'
 import brandMark from '@/assets/brand/voicemind-mark-dark.svg'
@@ -129,6 +137,9 @@ import { useAskStore } from '@/composables/useAskStore'
 const route = useRoute()
 const router = useRouter()
 const dataset = ref(null)
+const appReady = ref(false)
+const readinessTitle = ref('正在准备数据')
+const readinessMessage = ref('服务已启动，正在确认业务数据可用性…')
 const inboxOpen = ref(false)
 const inboxLoading = ref(false)
 const inboxMessages = ref([])
@@ -235,7 +246,7 @@ const secondary = {
   '/analysis': { parent: '/monitor' },
   '/search': { parent: '/monitor' },
   '/ai': { parent: '/reports' },
-  '/ai-runs': { parent: '/reports' },
+  '/ai-runs': { parent: '/chat' },
   '/admin': { parent: '/model-data' },
   '/imports': { parent: '/model-data' }
 }
@@ -285,7 +296,31 @@ watch(() => route.query.datasetKey, (key) => {
   }
 })
 
+/**
+ * 业务就绪不同于「端口已开」：演示数据包导入期间后端返回 503。
+ * 这里先等 /api/readiness 的 ready=true，再加载页头数据集和业务页面，避免首屏连环报错。
+ */
+async function waitForBusinessReady() {
+  for (;;) {
+    try {
+      const { data } = await axios.get('/api/readiness', { timeout: 4000 })
+      if (data?.ready) {
+        appReady.value = true
+        return
+      }
+      readinessTitle.value = data?.state === 'FAILED' ? '业务数据不可用' : '正在准备数据'
+      readinessMessage.value = data?.reason || '数据包导入中，请稍候…'
+    } catch (e) {
+      const body = e?.response?.data
+      readinessTitle.value = body?.state === 'FAILED' ? '业务数据不可用' : '正在等待服务'
+      readinessMessage.value = body?.message || '正在连接服务，请稍候…'
+    }
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+  }
+}
+
 onMounted(async () => {
+  await waitForBusinessReady()
   refreshUnreadCount()
   try {
     dataset.value = await demoApi.dataset()
@@ -307,6 +342,41 @@ onMounted(async () => {
 @media (max-width: 900px) {
   /* 窄屏是整屏抽屉，不需要让位 */
   .eagle-layout.is-ask-docked .eagle-content { padding-right: 22px; }
+}
+.eagle-booting {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 60vh;
+  padding: 24px;
+}
+.eagle-booting__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 460px;
+  padding: 32px 40px;
+  border-radius: 16px;
+  background: var(--el-bg-color, #fff);
+  box-shadow: 0 12px 40px rgba(31, 56, 112, 0.12);
+  text-align: center;
+}
+.eagle-booting__card p {
+  margin: 0;
+  color: var(--el-text-color-secondary, #6b7280);
+  line-height: 1.6;
+}
+.eagle-booting__dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid #315dda;
+  border-top-color: transparent;
+  animation: eagle-spin 0.9s linear infinite;
+}
+@keyframes eagle-spin {
+  to { transform: rotate(360deg); }
 }
 .eagle-user {
   display: flex;

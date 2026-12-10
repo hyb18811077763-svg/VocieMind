@@ -90,7 +90,110 @@ public class InMemoryAiRequestStore implements AiRequestStore {
             record.setStatus(AiRequestStatus.RUNNING.name());
             record.setStartedAt(startedAt);
             record.setAttempts(record.getAttempts() + 1);
+            // 旧兼容入口：模拟一个已过期租约，供周期回收测试使用；生产执行器走 claim。
+            record.setWorkerId("legacy-worker");
+            record.setLeaseExpiresAt(startedAt.minusSeconds(1));
             return true;
+        }
+    }
+
+    @Override
+    public Optional<AiRequestRecord> claim(String id, String workerId, Instant now, Instant leaseUntil) {
+        synchronized (lock) {
+            AiRequestRecord record = byId.get(id);
+            if (record == null || !AiRequestStatus.PENDING.name().equals(record.getStatus())) {
+                return Optional.empty();
+            }
+            record.setStatus(AiRequestStatus.RUNNING.name());
+            record.setWorkerId(workerId);
+            record.setLeaseExpiresAt(leaseUntil);
+            record.setStartedAt(now);
+            record.setAttempts(record.getAttempts() + 1);
+            return Optional.of(record.copy());
+        }
+    }
+
+    @Override
+    public boolean renew(String id, String workerId, int generation, Instant now, Instant leaseUntil) {
+        synchronized (lock) {
+            AiRequestRecord record = byId.get(id);
+            if (record == null || !AiRequestStatus.RUNNING.name().equals(record.getStatus())
+                    || !equal(workerId, record.getWorkerId()) || record.getAttempts() != generation
+                    || record.getLeaseExpiresAt() == null
+                    || !record.getLeaseExpiresAt().isAfter(now)
+                    || leaseUntil == null || !leaseUntil.isAfter(now)) {
+                return false;
+            }
+            record.setLeaseExpiresAt(leaseUntil);
+            return true;
+        }
+    }
+
+    @Override
+    public boolean finishClaimed(String id, String workerId, int generation, String state, String errorCode,
+                                 String reason, String answerJson, Integer modelCalls, Integer toolCalls,
+                                 Instant finishedAt) {
+        synchronized (lock) {
+            AiRequestRecord record = byId.get(id);
+            if (record == null || !AiRequestStatus.RUNNING.name().equals(record.getStatus())
+                    || !equal(workerId, record.getWorkerId()) || record.getAttempts() != generation
+                    || record.getLeaseExpiresAt() == null
+                    || !record.getLeaseExpiresAt().isAfter(finishedAt)) {
+                return false;
+            }
+            record.setStatus(state);
+            record.setErrorCode(errorCode);
+            record.setReason(reason);
+            record.setAnswerJson(answerJson);
+            record.setModelCalls(modelCalls);
+            record.setToolCalls(toolCalls);
+            record.setFinishedAt(finishedAt);
+            record.setWorkerId(null);
+            record.setLeaseExpiresAt(null);
+            return true;
+        }
+    }
+
+    @Override
+    public boolean reclaimExpired(String id, Instant now, String errorCode, String reason) {
+        synchronized (lock) {
+            AiRequestRecord record = byId.get(id);
+            if (record == null || !AiRequestStatus.RUNNING.name().equals(record.getStatus())
+                    || record.getLeaseExpiresAt() == null || record.getLeaseExpiresAt().isAfter(now)) {
+                return false;
+            }
+            record.setStatus(AiRequestStatus.FAILED.name());
+            record.setErrorCode(errorCode);
+            record.setReason(reason);
+            record.setFinishedAt(now);
+            record.setWorkerId(null);
+            record.setLeaseExpiresAt(null);
+            return true;
+        }
+    }
+
+    @Override
+    public List<AiRequestRecord> findExpiredRunning(Instant now, int limit) {
+        synchronized (lock) {
+            return byId.values().stream()
+                    .filter(r -> AiRequestStatus.RUNNING.name().equals(r.getStatus()))
+                    .filter(r -> r.getLeaseExpiresAt() != null && !r.getLeaseExpiresAt().isAfter(now))
+                    .sorted(Comparator.comparing(AiRequestRecord::getLeaseExpiresAt))
+                    .limit(Math.max(1, limit))
+                    .map(AiRequestRecord::copy)
+                    .toList();
+        }
+    }
+
+    @Override
+    public List<AiRequestRecord> findDispatchablePending(Instant now, int limit) {
+        synchronized (lock) {
+            return byId.values().stream()
+                    .filter(r -> AiRequestStatus.PENDING.name().equals(r.getStatus()))
+                    .sorted(Comparator.comparing(AiRequestRecord::getCreatedAt))
+                    .limit(Math.max(1, limit))
+                    .map(AiRequestRecord::copy)
+                    .toList();
         }
     }
 
@@ -109,6 +212,8 @@ public class InMemoryAiRequestStore implements AiRequestStore {
             record.setModelCalls(modelCalls);
             record.setToolCalls(toolCalls);
             record.setFinishedAt(finishedAt);
+            record.setWorkerId(null);
+            record.setLeaseExpiresAt(null);
             return true;
         }
     }
@@ -128,6 +233,8 @@ public class InMemoryAiRequestStore implements AiRequestStore {
             record.setModelCalls(modelCalls);
             record.setToolCalls(toolCalls);
             record.setFinishedAt(finishedAt);
+            record.setWorkerId(null);
+            record.setLeaseExpiresAt(null);
             return true;
         }
     }

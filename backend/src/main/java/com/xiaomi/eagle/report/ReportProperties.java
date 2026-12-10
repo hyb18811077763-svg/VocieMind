@@ -20,13 +20,35 @@ import java.util.List;
 @ConfigurationProperties(prefix = "eagle.report")
 public class ReportProperties {
 
-    /** 总开关：关闭后提交都拒绝。定时日报已取消，日报仅支持用户按需生成。 */
+    /** 总开关：关闭后提交/补跑都拒绝。 */
     private boolean enabled = true;
+
+    /** 自动周报业务开关（定时触发已移交 XXL-JOB voicemindWeeklyReportJob，日报仅支持用户按需发起）。 */
+    private boolean weeklySchedulerEnabled = true;
+
+    /** XXL-JOB 执行器启用标识：开启后本地 ReportWorker 停止重复扫描 WAITING_DATA 状态的自动周报，交由 voicemindWeeklyReadinessJob 巡检。 */
+    private boolean xxlJobEnabled = false;
+
+    /** 自动周报登记参考 Cron（默认上海时区每周一 07:30，由 XXL-JOB Admin 统一调度）。 */
+    private String weeklyCron = "0 30 7 ? * MON";
+
+    /** 自动周报目标数据集范围（留空则沿用系统默认数据集）。 */
+    private String weeklyDatasetKey = "";
+
+    /** 自动周报数据最迟交付容忍小时数（超过可走人工补跑/降级判定）。 */
+    private int weeklyLateCutoffHours = 24;
+
+    /** DataSnapshot 报告版本最短保留天数与安全余量天数。 */
+    private long snapshotRetentionDays = 30L;
+    private long snapshotSafetyMarginDays = 7L;
+
+    /** 是否跳过报告库内冗余本地快照文档写入（确认 Analytics 快照全量可用后可灰度关闭）。 */
+    private boolean skipRedundantLocalSnapshotDoc = false;
 
     /** 业务日期时区，统一 Asia/Shanghai。 */
     private String zone = "Asia/Shanghai";
 
-    /** 工作线程扫描间隔。 */
+    /** 工作线程扫描间隔（处理 PENDING 任务与超时租约恢复）。 */
     private long tickMs = 15_000L;
 
     /** 数据未就绪时的重查间隔。 */

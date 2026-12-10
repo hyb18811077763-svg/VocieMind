@@ -50,3 +50,13 @@ test('范围标签：全部商品 / SKU / 系列 各自说清', () => {
   assert.equal(scopeLabel({ kind: 'SKU', value: '' }), '未选商品')
   assert.equal(isAllProducts({ kind: 'SKU', value: '9601' }), false)
 })
+
+test('数据集推荐的末日包含当天，转换为查询的排他结束日', async () => {
+  const { datasetDefaultWindow } = await import('../src/utils/query.mjs')
+  assert.deepEqual(datasetDefaultWindow({
+    defaultStartDate: '2026-11-25', defaultEndDate: '2026-11-26'
+  }), { from: '2026-11-25', to: '2026-11-27' })
+  assert.deepEqual(datasetDefaultWindow({
+    defaultStartDate: '2026-12-31', defaultEndDate: '2026-12-31'
+  }), { from: '2026-12-31', to: '2027-01-01' })
+})

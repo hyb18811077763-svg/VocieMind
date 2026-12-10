@@ -75,8 +75,22 @@ function buildOption(chart) {
     }
   }
   // 折线：缺日用 null 断点，绝不补 0，否则会被读成「差评率为 0」
+  const multiSeries = series.length > 1
   return {
-    grid: { left: 4, right: 12, top: 10, bottom: 4, containLabel: true },
+    // 多条线（总量/负面量）常驻图例：颜色与线一致，窄屏自动换行，不遮挡坐标轴。
+    legend: multiSeries ? {
+      show: true,
+      top: 0,
+      left: 0,
+      right: 0,
+      icon: 'roundRect',
+      itemWidth: 10,
+      itemHeight: 6,
+      itemGap: 10,
+      textStyle: { color: '#6b7280', fontSize: 10 },
+      data: series.map((item) => item.name || '')
+    } : { show: false },
+    grid: { left: 4, right: 12, top: multiSeries ? 24 : 10, bottom: 4, containLabel: true },
     tooltip: { trigger: 'axis', backgroundColor: 'rgba(10,29,56,0.92)', borderWidth: 0, textStyle: { color: '#fff', fontSize: 11 } },
     xAxis: {
       type: 'category',

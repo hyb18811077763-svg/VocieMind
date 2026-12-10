@@ -96,11 +96,12 @@ class AiV2G4ModelCorrectionTest {
                 pinnedGate, new AnswerGate(), base.drafts, base.pinner, base.registry, Instant::now,
                 Duration.ofMinutes(15), 1, null, corrector, 3);
         var executor = new com.xiaomi.eagle.ai.v2.AiRequestExecutor(
-                base.store, kernel, base.journal, base.sessionGate, base.workers);
+                base.store, kernel, base.journal, base.sessionGate, base.workers,
+                new com.xiaomi.eagle.ai.v2.AiWorkerIdentity(), 60, 10);
         service.setDispatcher(executor::run);
 
         service.submit(AiV2Harness.OWNER, new AiV2Models.SubmitCommand(
-                "s-cor-1", "req-cor-001", "最近的负向反馈怎么样", "zh-CN",
+                "s-cor-1", "req-cor-001", "最近的负向反馈的原因是什么", "zh-CN",
                 AiV2Harness.BUSINESS_DATE, "SKU-1", null, "", null, null));
 
         AiV2Models.RequestView view = service.view(service.require(AiV2Harness.OWNER, "req-cor-001"));
@@ -127,11 +128,12 @@ class AiV2G4ModelCorrectionTest {
                 base.routeGate, new AnswerGate(), base.drafts, base.pinner, base.registry, Instant::now,
                 Duration.ofMinutes(15), 1, null, failingCorrector, 3);
         var executor = new com.xiaomi.eagle.ai.v2.AiRequestExecutor(
-                base.store, kernel, base.journal, base.sessionGate, base.workers);
+                base.store, kernel, base.journal, base.sessionGate, base.workers,
+                new com.xiaomi.eagle.ai.v2.AiWorkerIdentity(), 60, 10);
         service.setDispatcher(executor::run);
 
         service.submit(AiV2Harness.OWNER, new AiV2Models.SubmitCommand(
-                "s-cor-2", "req-cor-002", "最近的负向反馈怎么样", "zh-CN",
+                "s-cor-2", "req-cor-002", "整体最近的负向反馈怎么样", "zh-CN",
                 AiV2Harness.BUSINESS_DATE, null, null, "", null, null));
 
         AiV2Models.RequestView view = service.view(service.require(AiV2Harness.OWNER, "req-cor-002"));

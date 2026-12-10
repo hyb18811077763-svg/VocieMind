@@ -39,14 +39,4 @@ public class DataExpertToolbox {
         int topN = limit == null ? 5 : Math.max(1, Math.min(limit, 20));
         return g3.invokeDelegate(ExpertRole.DATA_AGENT, "product_ranking", () -> delegate.productRanking(topN));
     }
-
-    @Tool(name = "finalize_answer", description = "提交数据分析专家结构化草稿")
-    public String finalizeAnswer(
-            @ToolParam(name = "answer", required = true, description = "分析正文") String answer,
-            @ToolParam(name = "conclusion", required = false, description = "一句话结论") String conclusion,
-            @ToolParam(name = "evidence_ids", required = false, description = "证据ID") String evidenceIds,
-            @ToolParam(name = "condition_claim", required = false, description = "T002状态") String conditionClaim,
-            @ToolParam(name = "status", required = false, description = "OK/PARTIAL") String status) {
-        return delegate.finalizeAnswer(answer, conclusion, evidenceIds, conditionClaim, status);
-    }
 }

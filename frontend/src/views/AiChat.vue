@@ -22,6 +22,7 @@
             <InfoTip text="提交后订阅事件流，断线只补发之后的序号；条件判定三态（成立 / 不成立 / 无法判定），判不了就写无法判定。浮窗与这一页共用同一次请求，展开不会重新提问。" />
           </div>
           <div class="chat-main__meta">
+            <router-link to="/ai-runs">调用记录</router-link>
             <el-tag v-if="stateTag" size="small" effect="plain" :type="stateTag.type">{{ stateTag.label }}</el-tag>
             <InfoTip v-if="lastSeq" :text="`已接收事件序号 ${lastSeq}；链路与请求 ID 在回答详情里。`" />
             <span v-if="connection" class="muted">{{ connectionText }}</span>
@@ -64,6 +65,14 @@
                 <!-- 历史记录没有 stage/seq，用发生时间代替：一眼能看出这是哪一轮 -->
                 <span v-if="m.when && m.fromHistory" class="muted">{{ m.when }}</span>
                 <el-button
+                  v-if="m.status === 'OK' && m.conclusion && !isRunning"
+                  link
+                  size="small"
+                  type="primary"
+                  style="margin-left: auto"
+                  @click="generateOnDemandReport(m)"
+                >生成日报</el-button>
+                <el-button
                   v-if="m.status === 'RUNNING' && isRunning"
                   link
                   size="small"
@@ -83,6 +92,11 @@
               </template>
 
               <!-- 条件三态：规则 + 判定 + 依据 -->
+              <div v-if="m.partial && m.missingItems && m.missingItems.length" class="ai-block">
+                <div class="ai-block__title">未交付项</div>
+                <div v-for="(r, i) in m.missingItems" :key="i" class="muted">{{ r }}</div>
+              </div>
+
               <div v-if="m.conditions.length" class="ai-block">
                 <div class="ai-block__title">条件判定（三态）</div>
                 <div v-for="(c, i) in m.conditions" :key="`${c.rule}-${i}`" class="cond-row">
@@ -138,7 +152,10 @@
               </div>
 
               <div v-if="m.evidence.length" class="ai-block">
-                <div class="ai-block__title">证据（{{ m.evidence.length }} 条）</div>
+                <div class="ai-block__title">
+                  证据（{{ m.evidence.length }} 条）
+                  <span v-if="m.demoSource" class="muted">演示评论原文</span>
+                </div>
                 <div v-for="(e, i) in m.evidence" :key="i" class="evi-row">
                   <span class="evi-row__text">{{ e.content || e.text }}</span>
                   <span class="muted">{{ e.sku || '' }} {{ e.platform || '' }}</span>
@@ -244,7 +261,9 @@ import ChatHistoryList from '@/components/ChatHistoryList.vue'
 import { useAskStore } from '@/composables/useAskStore'
 import { metricDisplay } from '@/utils/query.mjs'
 import { visibleMetrics, hiddenMetricCount } from '@/utils/metrics.mjs'
+import { ElMessage } from 'element-plus'
 import { candidateLabel, datasetLabel, scopeShortDate, scopeShortText } from '@/utils/askScope'
+import { reportScopeOf, reportQuestion } from '@/utils/reportScope'
 import { chatApi, normalizeScope } from '@/api/chatApi'
 import AskScopeEditor from '@/components/AskScopeEditor.vue'
 import AssistantChartList from '@/components/assistant/AssistantChartList.vue'
@@ -337,6 +356,7 @@ function assistantStatusText(m) {
   if (m.status === 'RUNNING') return '生成中'
   if (m.status === 'FAILED') return '失败'
   if (m.status === 'CANCELLED') return '已取消'
+  if (m.partial) return '部分完成'
   return '已完成'
 }
 
@@ -344,6 +364,7 @@ function assistantTagType(m) {
   if (m.status === 'RUNNING') return 'warning'
   if (m.status === 'FAILED') return 'danger'
   if (m.status === 'CANCELLED') return 'info'
+  if (m.partial) return 'warning'
   return 'success'
 }
 
@@ -441,8 +462,23 @@ async function submit(preset) {
   scrollToBottom()
 }
 
-function generateOnDemandReport() {
-  submit('基于刚才的分析生成今日日报')
+function generateOnDemandReport(message) {
+  // ① 绑定点击的那条回复：优先使用其实时/历史的已确认范围，拿不到就让用户重新选择商品和日期。
+  const target = message || [...messages.value].reverse().find((m) => m.role === 'assistant' && m.status === 'OK')
+  const scope = reportScopeOf(target, cardScopes.value, null)
+  if (!scope) {
+    ElMessage.warning('请先完成一条带商品和日期的分析，再生成日报')
+    return
+  }
+  const text = reportQuestion(scope)
+  store.ask(text, {
+    datasetKey: scope.datasetKey,
+    sku: scope.sku,
+    from: scope.from,
+    to: scope.to,
+    platforms: scope.platforms
+  })
+  scrollToBottom()
 }
 
 /** 失败重试：同一问题、同一范围，换新 requestId 重发，不重放旧事件 */

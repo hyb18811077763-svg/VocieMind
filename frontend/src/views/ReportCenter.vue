@@ -217,7 +217,7 @@
       </div>
     </div>
 
-    <!-- 生成入口在本页：类型跟着标签走，日期与商品范围在这里选，提交后按 jobId 看进度 -->
+    <!-- ① 日报送到 AI 助手预填，周报继续展示任务进度。 -->
     <el-dialog v-model="genOpen" :title="`生成${typeLabel}`" width="560px" :close-on-click-modal="false">
       <el-form label-width="92px" label-position="left">
         <el-form-item label="报告类型">
@@ -259,7 +259,7 @@
         整周（{{ readiness.windowStart }} ~ 七天）数据已齐备，可直接生成。
       </p>
 
-      <div v-if="job" class="gen-job">
+      <div v-if="reportType === 'WEEKLY' && job" class="gen-job">
         <div class="gen-job__head">
           <el-tag size="small" :type="jobTagType(job)" effect="plain">{{ jobStatusText(job) }}</el-tag>
           <span class="muted">任务 #{{ job.jobId }}</span>
@@ -280,7 +280,7 @@
 
       <template #footer>
         <el-button size="small" @click="genOpen = false">关闭</el-button>
-        <el-button v-if="job && job.status === 'FAILED'" size="small" @click="retryGenerate">重试一轮</el-button>
+        <el-button v-if="reportType === 'WEEKLY' && job?.status === 'FAILED'" size="small" @click="retryGenerate">重试一轮</el-button>
         <el-button
           size="small"
           type="primary"
@@ -288,7 +288,7 @@
           :disabled="!genDate || genBusy || jobRunning || (reportType === 'WEEKLY' && !readiness.ready)"
           @click="submitGenerate"
         >
-          生成{{ typeLabel }}
+          {{ reportType === 'DAILY' ? '去 AI 助手生成日报' : '生成周报' }}
         </el-button>
       </template>
     </el-dialog>
@@ -306,6 +306,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { reportApi, fileStatusMeta, isAccessDenied } from '@/api/reportApi'
 import { reportV2Api, dimensionApi } from '@/api'
+import { useAskStore } from '@/composables/useAskStore'
 import {
   reportTypeLabel,
   modeLabel,
@@ -331,6 +332,7 @@ import {
 
 const route = useRoute()
 const router = useRouter()
+const askStore = useAskStore()
 // 页头数据集切到哪，生成就落到哪：不传 scopeKey 服务端会落到「当前数据集」的用户域，报告进错库
 const dataset = inject('dataset', ref(null))
 
@@ -372,7 +374,7 @@ let epoch = 0
 let lifeEpoch = 0
 let controller = null
 
-const jobRunning = computed(() => Boolean(job.value && !['PUBLISHED', 'FAILED'].includes(job.value.status)))
+const jobRunning = computed(() => reportType.value === 'WEEKLY' && Boolean(job.value && !['PUBLISHED', 'FAILED'].includes(job.value.status)))
 const watermarkText = computed(() => (job.value?.watermark ? String(job.value.watermark).replace('T', ' ').slice(0, 19) : ''))
 const weeklyGapText = computed(() => {
   const days = Object.entries(readiness.value.coveredWindows || {})
@@ -516,22 +518,27 @@ async function selectRecord(row, preferVersionId) {
   }
 }
 
+let versionLoadId = 0
+
 async function loadVersion(versionId) {
   const id = versionId || currentVersionId.value
   if (!id) return
+  const loadId = ++versionLoadId
   detailLoading.value = true
   detailError.value = ''
   detailDenied.value = false
   releasePreview()
   try {
-    detail.value = await reportApi.version(id)
+    const version = await reportApi.version(id)
+    if (loadId === versionLoadId) detail.value = version
   } catch (e) {
+    if (loadId !== versionLoadId) return
     detail.value = null
     // 403 把后端给的具体原因（哪个数据集、哪个 SKU）原样展示，不降级成「网络错误」
     detailError.value = e.message || '版本详情加载失败'
     detailDenied.value = isAccessDenied(e)
   } finally {
-    detailLoading.value = false
+    if (loadId === versionLoadId) detailLoading.value = false
   }
 }
 
@@ -653,7 +660,22 @@ async function loadReadiness() {
 
 async function submitGenerate() {
   if (!genDate.value || genBusy.value || jobRunning.value) return
-  if (reportType.value === 'WEEKLY' && !readiness.value.ready) return
+  if (reportType.value === 'DAILY') {
+    const date = genDate.value
+    // ② 冻结选中的单日与商品，由用户在统一 AI 助手确认发送。
+    askStore.openWith('请按选定范围生成日报并保存。', {
+      source: 'REPORT_CENTER',
+      datasetKey: dataset.value?.datasetKey,
+      sku: genSku.value === 'ALL' ? null : genSku.value,
+      date,
+      from: date,
+      to: date,
+      label: `${date} · 按需日报`
+    })
+    genOpen.value = false
+    return
+  }
+  if (!readiness.value.ready) return
   genBusy.value = true
   genError.value = ''
   const type = reportType.value
@@ -740,6 +762,10 @@ async function onPublished(view) {
 
 /** 重进页面继续查已有任务：离开页面只停本地轮询，服务端任务照常跑 */
 async function resumeSavedJob() {
+  if (reportType.value !== 'WEEKLY') {
+    job.value = null
+    return
+  }
   const saved = localStorage.getItem(JOB_KEY(reportType.value))
   if (!saved) return
   try {
@@ -759,7 +785,7 @@ async function resumeSavedJob() {
 }
 
 async function retryGenerate() {
-  if (!job.value) return
+  if (reportType.value !== 'WEEKLY' || !job.value) return
   try {
     const view = await reportV2Api.retry(job.value.jobId)
     job.value = view
@@ -770,6 +796,32 @@ async function retryGenerate() {
     genError.value = e?.message || '重试失败'
   }
 }
+
+async function openLinkedVersion(versionId) {
+  if (!versionId) return
+  // ① 先读授权后的版本，再定位报告记录。旧版本和不在首页的记录也可打开。
+  genOpen.value = false
+  currentRow.value = null
+  currentRecordId.value = null
+  currentVersionId.value = Number(versionId)
+  versions.value = []
+  await loadVersion(versionId)
+  const selected = detail.value
+  if (!selected?.recordId || String(route.query.versionId) !== String(versionId)) return
+  if (['DAILY', 'WEEKLY'].includes(selected.reportType)) reportType.value = selected.reportType
+  currentRecordId.value = selected.recordId
+  await loadList()
+  if (String(route.query.versionId) !== String(versionId)) return
+  currentRow.value = list.value.find(row => String(row.recordId) === String(selected.recordId)) || null
+  try {
+    const rows = await reportApi.versions(selected.recordId)
+    if (String(route.query.versionId) === String(versionId)) versions.value = rows
+  } catch (error) {
+    if (String(route.query.versionId) === String(versionId)) detailError.value = error.message || '版本列表加载失败'
+  }
+}
+
+watch(() => route.query.versionId, openLinkedVersion)
 
 /** 深链接：/reports?type=WEEKLY&date=2026-11-17&sku=9601 打开即预填，确认后提交 */
 function applyDeepLink() {
@@ -806,6 +858,10 @@ watch(
 )
 
 onMounted(async () => {
+  if (route.query.versionId) {
+    await Promise.all([openLinkedVersion(route.query.versionId), loadProducts()])
+    return
+  }
   const deep = applyDeepLink()
   await Promise.all([loadList(), loadProducts()])
   await resumeSavedJob()

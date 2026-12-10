@@ -58,7 +58,8 @@ class ConversationHistoryRegressionTest {
         properties.setHistoryTurns(10);
         properties.setHistoryChars(20000);
         service = new AiConversationService(conversationRepository, messageRepository, runRepository,
-                datasetService, properties, new ObjectMapper(),
+                datasetService, mock(com.xiaomi.eagle.repository.CommentRepository.class),
+                properties, new ObjectMapper(),
                 new com.xiaomi.eagle.ai.routing.RouterPromptProvider());
     }
 
@@ -154,7 +155,8 @@ class ConversationHistoryRegressionTest {
         tight.setHistoryTurns(10);
         tight.setHistoryChars(2000);
         service = new AiConversationService(conversationRepository, messageRepository, runRepository,
-                datasetService, tight, new ObjectMapper(),
+                datasetService, mock(com.xiaomi.eagle.repository.CommentRepository.class),
+                tight, new ObjectMapper(),
                 new com.xiaomi.eagle.ai.routing.RouterPromptProvider());
         when(runRepository.findByConversationIdAndStateOrderByStartedAtDescIdDesc(eq("c1"), eq("SUCCEEDED"), any()))
                 .thenReturn(runs(6));

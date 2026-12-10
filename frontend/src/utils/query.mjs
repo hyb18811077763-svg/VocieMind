@@ -32,6 +32,18 @@ export function lastFullDays(n = 7) {
   return { from: fmtDate(from), to: fmtDate(to) }
 }
 
+/** ① 使用数据集公布的日期窗口。元数据结束日包含当天，查询结束日排除当天。 */
+export function datasetDefaultWindow(dataset) {
+  const from = dataset?.defaultStartDate
+  const last = dataset?.defaultEndDate
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from || '') || !/^\d{4}-\d{2}-\d{2}$/.test(last || '') || from > last) {
+    return lastFullDays(7)
+  }
+  const end = new Date(`${last}T00:00:00Z`)
+  end.setUTCDate(end.getUTCDate() + 1)
+  return { from, to: end.toISOString().slice(0, 10) }
+}
+
 /**
  * 默认筛选：全部商品 + 最近 7 个完整自然日 + 全部平台。
  *

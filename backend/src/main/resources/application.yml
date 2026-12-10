@@ -60,6 +60,17 @@ spring:
         default-requeue-rejected: false
 
 eagle:
+  # 采集/正式投影消息传输：默认统一 RabbitMQ；RocketMQ 适配器保留，显式改 transport 才启用。
+  mq:
+    collect:
+      transport: ${EAGLE_MQ_COLLECT_TRANSPORT:rabbitmq}
+      consumer:
+        # 生产/联调由 start-monolith.sh 打开；本地默认关闭，避免无 broker 时启动噪音。
+        rabbit-enabled: ${EAGLE_MQ_COLLECT_RABBIT_CONSUMER:false}
+    official:
+      transport: ${EAGLE_MQ_OFFICIAL_TRANSPORT:rabbitmq}
+      consumer:
+        rabbit-enabled: ${EAGLE_MQ_OFFICIAL_RABBIT_CONSUMER:false}
   frontend:
     # 前端构建产物目录（相对后端运行目录），用于「一个 jar 跑全站」
     dist-path: ../frontend/dist
@@ -332,7 +343,13 @@ eagle:
 
   report:
     enabled: ${EAGLE_REPORT_ENABLED:true}
-    # 定时日报已下线：日报仅由用户在 AI 助手按需发起，自动周报由独立 voicemind-report + XXL-JOB 调度
+    # 自动周报：定时源只保留 XXL-JOB（voicemindWeeklyReportJob），本地 Worker 不再挂 Cron；
+    # 每日自动日报已下线，日报/专项报告只能由用户在 AI 助手中按需发起。
+    weekly-scheduler-enabled: ${EAGLE_REPORT_WEEKLY_SCHEDULER_ENABLED:true}
+    xxl-job-enabled: ${VOICEMIND_XXLJOB_ENABLED:false}
+    weekly-cron: ${EAGLE_REPORT_WEEKLY_CRON:0 30 7 ? * MON}
+    weekly-dataset-key: ${EAGLE_REPORT_WEEKLY_DATASET_KEY:}
+    # 定时日报已下线：日报仅由用户在 AI 助手按需发起，自动周报由单体 Report 模块内的 XXL-JOB Handler 调度
     # 不传 scopeKey 时行为与以前完全一致；显式列出才放行官方/其它已授权数据集。
     allowed-scope-keys:
       - ds:美妆:official
@@ -469,27 +486,57 @@ eagle:
       default-window-days: ${EAGLE_AI_MIGRATED_DEFAULT_WINDOW_DAYS:7}
       prompt-version: ${EAGLE_AI_MIGRATED_PROMPT_VERSION:migrated-chat-v1}
     agent-enabled: ${EAGLE_AI_AGENT_ENABLED:true}
-    model-budget-ms: ${EAGLE_AI_MODEL_BUDGET_MS:20000}
-    request-timeout-ms: ${EAGLE_AI_REQUEST_TIMEOUT_MS:25000}
-    max-tool-calls: ${EAGLE_AI_MAX_TOOL_CALLS:3}
-    max-model-calls: ${EAGLE_AI_MAX_MODEL_CALLS:4}
+    # 访客模式默认不信任外部身份头；由可信网关注入身份时再开启。
+    trust-identity-headers: ${EAGLE_AI_TRUST_IDENTITY_HEADERS:false}
+    # 统一 Harness：阶段一/主控/专家/汇总共享同一预算；默认值按一次复杂分析的最低实测开销调整。
+    model-budget-ms: ${EAGLE_AI_MODEL_BUDGET_MS:30000}
+    request-timeout-ms: ${EAGLE_AI_REQUEST_TIMEOUT_MS:45000}
+    max-tool-calls: ${EAGLE_AI_MAX_TOOL_CALLS:8}
+    max-model-calls: ${EAGLE_AI_MAX_MODEL_CALLS:10}
     concurrency: ${EAGLE_AI_CONCURRENCY:4}
     queue-capacity: ${EAGLE_AI_QUEUE_CAPACITY:16}
     queue-wait-ms: ${EAGLE_AI_QUEUE_WAIT_MS:1000}
     history-turns: ${EAGLE_AI_HISTORY_TURNS:10}
     history-chars: ${EAGLE_AI_HISTORY_CHARS:20000}
+    # 会话上下文：滚动摘要 + 有界近期原文；摘要落库，重启后仍可复用。
+    context:
+      summary-enabled: ${EAGLE_AI_CONTEXT_SUMMARY_ENABLED:true}
+      summary-write-enabled: ${EAGLE_AI_CONTEXT_SUMMARY_WRITE_ENABLED:true}
+      summary-trigger-messages: ${EAGLE_AI_CONTEXT_SUMMARY_TRIGGER:8}
+      summary-source-messages: ${EAGLE_AI_CONTEXT_SUMMARY_SOURCE:24}
+      summary-max-chars: ${EAGLE_AI_CONTEXT_SUMMARY_MAX_CHARS:1200}
+      recent-message-limit: ${EAGLE_AI_CONTEXT_RECENT_LIMIT:12}
+      context-char-budget: ${EAGLE_AI_CONTEXT_CHAR_BUDGET:12000}
+      fixed-section-char-budget: ${EAGLE_AI_CONTEXT_FIXED_CHARS:2400}
     demo-monitor-enabled: ${EAGLE_AI_DEMO_MONITOR_ENABLED:false}
     # 问答 V2 协议：POST 收单 / GET SSE 订阅 / 显式取消。
     v2:
       # SSE 连接超时（毫秒）：只影响订阅连接，不含执行；断线不取消运行。
       sse-timeout-ms: ${EAGLE_AI_V2_SSE_TIMEOUT_MS:60000}
       # 补参草案主存储：memory=进程内（Redis 等价语义），mysql=直接落库，redis=真实 Redis Lua 原子存储（不可用降级 MySQL）。
-      draft-store: ${EAGLE_AI_V2_DRAFT_STORE:memory}
+      # 多副本默认共享草案；Redis 不可用时自动降级 MySQL/内存，单实例可显式设 memory。
+      draft-store: ${EAGLE_AI_V2_DRAFT_STORE:redis}
       draft-ttl-minutes: ${EAGLE_AI_V2_DRAFT_TTL_MINUTES:15}
       native-engine: ${EAGLE_AI_V2_NATIVE_ENGINE:true}
       router-enabled: ${EAGLE_AI_V2_ROUTER_ENABLED:true}
       router-timeout-ms: ${EAGLE_AI_V2_ROUTER_TIMEOUT_MS:4000}
       max-clarification-rounds: ${EAGLE_AI_V2_MAX_CLARIFY_ROUNDS:3}
+      # 回退开关：true 恢复旧 T2/T3 规划策略；默认 false 走统一 Harness。
+      legacy-planning-enabled: ${EAGLE_AI_V2_LEGACY_PLANNING_ENABLED:false}
+      # 确定性 T1 快路径：显式 SKU+日期+指标问题时 0 模型调用；关闭则回到阶段一规划。
+      t1-fast-path-enabled: ${EAGLE_AI_V2_T1_FAST_PATH_ENABLED:true}
+      # 双实例执行租约：领取时写入 worker+lease，执行期续租；过期才由其他实例回收。
+      lease-seconds: ${EAGLE_AI_V2_LEASE_SECONDS:60}
+      renew-seconds: ${EAGLE_AI_V2_RENEW_SECONDS:10}
+      recovery-enabled: ${EAGLE_AI_V2_RECOVERY_ENABLED:true}
+      recovery-initial-delay-ms: ${EAGLE_AI_V2_RECOVERY_INITIAL_DELAY_MS:5000}
+      recovery-interval-ms: ${EAGLE_AI_V2_RECOVERY_INTERVAL_MS:15000}
+      # 执行期压缩：由 AgentScope Harness CompactionMiddleware 压缩历史；关闭时回退有界历史。
+      compaction-enabled: ${EAGLE_AI_V2_COMPACTION_ENABLED:true}
+      compaction-trigger-tokens: ${EAGLE_AI_V2_COMPACTION_TRIGGER_TOKENS:6000}
+      compaction-keep-messages: ${EAGLE_AI_V2_COMPACTION_KEEP_MESSAGES:6}
+      # 需求理解（阶段一草案）单独模型；留空沿用请求快照模型，并在日志记录实际模型。
+      draft-model: ${EAGLE_AI_V2_DRAFT_MODEL:}
       redis:
         host: ${EAGLE_AI_V2_REDIS_HOST:127.0.0.1}
         port: ${EAGLE_AI_V2_REDIS_PORT:6379}
@@ -532,3 +579,32 @@ logging:
     root: INFO
     com.xiaomi.eagle: INFO
     org.hibernate.SQL: WARN
+
+# ---------------------------------------------------------------- 单体运行态（V2.1 回迁）
+# 拆分期由 voicemind-ai / voicemind-report / voicemind-analytics / voicemind-notification
+# 独立进程承载的能力，现在全部装配在 backend 单一部署单元内（原模块目录已删除）；Redis / RabbitMQ / XXL-JOB
+# 仍是外部基础设施，开关默认关闭，离线单测与本地演示无需中间件即可启动。
+voicemind:
+  ai:
+    # 生产多副本/重启重连必须开启：事件日志走 Redis Stream，单飞与取消走 Redis；
+    # 关闭时自动回退进程内实现，单副本本地开发可用。
+    redis:
+      enabled: ${VOICEMIND_AI_REDIS_ENABLED:false}
+      host: ${VOICEMIND_REDIS_HOST:127.0.0.1}
+      port: ${VOICEMIND_REDIS_PORT:6379}
+      username: ${VOICEMIND_REDIS_AI_USER:}
+      password: ${VOICEMIND_REDIS_AI_PASSWORD:}
+      timeout-ms: ${VOICEMIND_REDIS_TIMEOUT_MS:1500}
+      session-ttl-seconds: ${VOICEMIND_AI_SESSION_TTL_SECONDS:300}
+      stream-ttl-seconds: ${VOICEMIND_AI_STREAM_TTL_SECONDS:1800}
+  # 单体唯一 XXL-JOB 执行器：采集扫描、官方投影对账、自动周报与就绪巡检共用同一个 appname。
+  xxljob:
+    enabled: ${VOICEMIND_XXLJOB_ENABLED:false}
+    admin-addresses: ${VOICEMIND_XXLJOB_ADMIN_ADDRESSES:http://127.0.0.1:18088/xxl-job-admin}
+    access-token: ${VOICEMIND_XXLJOB_ACCESS_TOKEN:voicemind-xxl-token-20261206}
+    appname: ${VOICEMIND_XXLJOB_APPNAME:voicemind-backend-executor}
+    address: ${VOICEMIND_XXLJOB_ADDRESS:}
+    ip: ${VOICEMIND_XXLJOB_IP:}
+    port: ${VOICEMIND_XXLJOB_PORT:9991}
+    log-path: ${VOICEMIND_XXLJOB_LOG_PATH:/tmp/voicemind-logs/xxl-job/backend}
+    log-retention-days: ${VOICEMIND_XXLJOB_LOG_RETENTION_DAYS:30}

@@ -38,6 +38,8 @@ public class ReportController {
     private final ReportRecordRepository recordRepository;
     private final ReportJobRepository jobRepository;
     private final ReportAccessGuard accessGuard;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ReportScheduler scheduler;
 
     public record SubmitRequest(String type,
                                 @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date,
@@ -79,6 +81,7 @@ public class ReportController {
         SubmitRequest body = request == null
                 ? new SubmitRequest(null, null, null, null, null, null, null, null)
                 : request;
+        requireScheduledReportType(body.resolvedType());
         ReportModels.ProgressView view = jobService.submit(body.resolvedType(), body.resolvedDate(), body.sku(),
                 Boolean.TRUE.equals(body.refresh()), body.resolvedScope());
         worker.wake(view.getJobId());
@@ -124,10 +127,18 @@ public class ReportController {
     public ApiResponse<ReportModels.ProgressView> retry(@PathVariable Long id) {
         ReportJob job = jobRepository.findById(id)
                 .orElseThrow(() -> new BusinessException("日报任务不存在：" + id));
+        requireScheduledReportType(job.getReportType());
         ReportModels.ProgressView view = jobService.submit(job.getReportType(), job.getBizDate(),
                 skuOf(job), true);
         worker.wake(view.getJobId());
         return ApiResponse.ok(view);
+    }
+
+    private static void requireScheduledReportType(String type) {
+        // ① 日报由 AI 助手验收后发布，旧任务接口只接受周报写入。
+        if (ReportModels.DAILY.equalsIgnoreCase(type.trim())) {
+            throw new BusinessException(410, "请通过 AI 助手生成或重新生成日报");
+        }
     }
 
     @Operation(summary = "已发布记录：给定日期返回当前版本，缺省返回最近历史")
@@ -186,11 +197,30 @@ public class ReportController {
         return ApiResponse.ok(jobService.versionDetail(id));
     }
 
+    @Operation(summary = "自动周报补跑：调度停机或上游迟到后幂等补交上一完整自然周周报")
+    @PostMapping("/report-jobs/weekly/catch-up")
+    public ApiResponse<ReportModels.ProgressView> catchUpWeekly(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate referenceDate,
+            @RequestParam(defaultValue = "false") boolean refresh,
+            @RequestHeader HttpHeaders headers) {
+        // ① 补跑会创建或刷新任务，具备报告读权限的用户不能触发。
+        if (!accessGuard.requireRead(headers, "触发自动周报补跑").admin()) {
+            throw new BusinessException(403, "自动周报补跑仅允许管理员执行");
+        }
+        if (scheduler == null) {
+            throw new BusinessException("周报调度器未启用");
+        }
+        return ApiResponse.ok(scheduler.catchUpWeekly(referenceDate, refresh));
+    }
+
     @Operation(summary = "开关与调度状态，供前端决定是否显示 V2 入口")
     @GetMapping("/report-jobs/config")
     public ApiResponse<Map<String, Object>> config() {
         return ApiResponse.ok(Map.of(
                 "enabled", properties.isEnabled(),
+                "weeklySchedulerEnabled", properties.isWeeklySchedulerEnabled(),
+                "xxlJobEnabled", properties.isXxlJobEnabled(),
+                "weeklyCron", properties.getWeeklyCron(),
                 "metricVersion", properties.getMetricVersion(),
                 "minSample", properties.getMinSample()));
     }

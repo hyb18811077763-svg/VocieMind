@@ -29,6 +29,27 @@ public final class ReportSkillComposer {
             Map<String, Object> previousSnapshotFindings,
             String dataSnapshotId,
             String dataSnapshotDigest) {
+        return compose(idempotencyKey, sessionId, requestId, ownerUser, route, state,
+                previousSnapshotFindings, null, dataSnapshotId, dataSnapshotDigest,
+                state == null ? null : state.sourceDataVersion(),
+                state == null ? null : state.resultVersion(),
+                route == null ? null : route.metricContractVersion());
+    }
+
+    public static ReportContractDtos.OnDemandReportRequest compose(
+            String idempotencyKey,
+            String sessionId,
+            String requestId,
+            String ownerUser,
+            AiV2Models.PinnedRoute route,
+            AiExecutionState state,
+            Map<String, Object> previousSnapshotFindings,
+            String analysisSnapshotId,
+            String dataSnapshotId,
+            String dataSnapshotDigest,
+            String dataVersion,
+            String resultVersion,
+            String metricContractVersion) {
         Map<String, Object> metrics = new LinkedHashMap<>();
         if (previousSnapshotFindings != null && previousSnapshotFindings.get("metrics") instanceof Map<?, ?> m) {
             m.forEach((k, v) -> metrics.put(String.valueOf(k), v));
@@ -74,7 +95,9 @@ public final class ReportSkillComposer {
         String conclusion = factsSentence + (coreIssues.isEmpty() ? "" : " 核心问题聚焦于：" + String.join("、", coreIssues) + "。");
 
         String scopeKey = AnalysisSnapshotStore.buildScopeKey(route);
-        String singleSku = route.skus().size() == 1 ? route.skus().get(0) : null;
+        String singleSku = route.skus().size() == 1 ? route.skus().get(0)
+                : (route.skus().isEmpty() ? null : String.join(",", route.skus()));
+        List<String> platforms = route.intent() == null ? List.of() : route.intent().platforms();
 
         return new ReportContractDtos.OnDemandReportRequest(
                 idempotencyKey,
@@ -86,6 +109,7 @@ public final class ReportSkillComposer {
                 scopeKey,
                 route.datasetKey(),
                 singleSku,
+                route.skus(),
                 dataSnapshotId,
                 dataSnapshotDigest,
                 headline,
@@ -96,7 +120,15 @@ public final class ReportSkillComposer {
                 coreIssues,
                 evidence,
                 suggestions,
-                List.of("G4_HARD_NUMBERS_VERIFIED", "G4_EVIDENCE_GROUNDED")
+                List.of("G4_HARD_NUMBERS_VERIFIED", "G4_EVIDENCE_GROUNDED"),
+                analysisSnapshotId,
+                dataVersion,
+                resultVersion,
+                metricContractVersion != null ? metricContractVersion : route.metricContractVersion(),
+                route.startDate(),
+                bizDate,
+                platforms,
+                Boolean.TRUE
         );
     }
 

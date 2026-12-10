@@ -116,7 +116,7 @@ class AiConfigParserTest {
         assertReason("OUT_OF_RANGE", () -> AiConfigParser.parseRuntime(
                 RUNTIME.replace("maxOutputTokens: 1024", "maxOutputTokens: 8192")));
         assertReason("OUT_OF_RANGE", () -> AiConfigParser.parseRuntime(
-                RUNTIME.replace("maxToolCalls: 3", "maxToolCalls: 5")));
+                RUNTIME.replace("maxToolCalls: 3", "maxToolCalls: 13")));
         assertReason("OUT_OF_RANGE", () -> AiConfigParser.parseRuntime(
                 RUNTIME.replace("provider: agentscope", "provider: openai")));
         assertReason("OUT_OF_RANGE", () -> AiConfigParser.parseRuntime(

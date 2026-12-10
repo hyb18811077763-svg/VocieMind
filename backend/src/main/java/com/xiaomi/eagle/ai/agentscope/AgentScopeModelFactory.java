@@ -40,11 +40,21 @@ public class AgentScopeModelFactory {
      * apiKey/baseUrl/endpointPath 仍来自环境变量与本地配置，远端不能改。
      */
     public OpenAIChatModel create(AiConfigSnapshot snapshot) {
+        return create(snapshot, null);
+    }
+
+    /**
+     * 按请求快照构造模型，并允许为「需求理解」等独立阶段覆盖模型名。
+     * 覆盖只影响模型名，apiKey/baseUrl/endpoint 仍只来自环境变量。
+     */
+    public OpenAIChatModel create(AiConfigSnapshot snapshot, String modelOverride) {
         if (!configured()) {
             return null;
         }
         AiRuntimeSettings runtime = snapshot == null ? null : snapshot.runtimeSettings();
-        String model = runtime == null ? properties.getModel() : runtime.model();
+        String model = modelOverride != null && !modelOverride.isBlank()
+                ? modelOverride.trim()
+                : (runtime == null ? properties.getModel() : runtime.model());
         double temperature = runtime == null ? properties.getTemperature() : runtime.temperature();
         int maxTokens = runtime == null ? properties.getMaxOutputTokens() : runtime.maxOutputTokens();
         return OpenAIChatModel.builder()

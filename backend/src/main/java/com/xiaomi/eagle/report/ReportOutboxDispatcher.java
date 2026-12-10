@@ -47,6 +47,7 @@ public class ReportOutboxDispatcher {
 
     public int dispatchOnce() {
         LocalDateTime now = LocalDateTime.now();
+        // ① 回收超时的发送任务，再通过条件更新领取到期事件。
         outboxRepository.reclaimStale(now.minusSeconds(60), now);
         List<ReportOutbox> due = outboxRepository.findDue(now, PageRequest.of(0, 20));
         if (due.isEmpty()) {
@@ -59,6 +60,7 @@ public class ReportOutboxDispatcher {
                 continue;
             }
             try {
+                // ② RabbitMQ 确认且无退回后才标记为已发送。
                 ReliableRabbitPublisher.PublishReceipt receipt = publisher.publish(
                         row.getExchangeName(), row.getRoutingKey(),
                         row.getEventId(), row.getEventId(), row.getPayload());
@@ -69,6 +71,7 @@ public class ReportOutboxDispatcher {
                 outboxRepository.save(row);
                 sent++;
             } catch (Exception e) {
+                // ③ 失败按退避时间重试，达到上限后保留失败记录。
                 int nextAttempt = row.getAttempts() + 1;
                 row.setAttempts(nextAttempt);
                 row.setLastError(clip(e.getMessage()));

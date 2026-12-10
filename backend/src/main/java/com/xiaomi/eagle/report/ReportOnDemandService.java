@@ -38,6 +38,32 @@ public class ReportOnDemandService {
     private final ReportOutboxService outboxService;
     private final ObjectMapper objectMapper;
 
+    /** 按幂等键回查已发布版本：供 AI 超时后对账，避免重复生成同一份按需报告。 */
+    public Optional<ReportContractDtos.OnDemandReportResponse> findByIdempotencyKey(String idempotencyKey) {
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            return Optional.empty();
+        }
+        String runId = runIdFor(idempotencyKey);
+        return versionRepository.findFirstByRunIdAndStatusOrderByVersionNoDesc(runId, ReportVersionLedger.PUBLISHED)
+                .map(ver -> {
+                    ReportRecord rec = recordRepository.findById(ver.getRecordId()).orElse(null);
+                    return new ReportContractDtos.OnDemandReportResponse(
+                            ver.getRecordId(),
+                            ver.getId(),
+                            ver.getVersionNo(),
+                            rec == null ? "DAILY" : rec.getReportType(),
+                            rec == null ? null : rec.getBizDate(),
+                            rec == null ? null : rec.getScopeKey(),
+                            ver.getMode(),
+                            ver.getContentDigest(),
+                            false);
+                });
+    }
+
+    private static String runIdFor(String idempotencyKey) {
+        return "ondemand:" + ReportDigest.sha256(idempotencyKey.trim()).substring(0, 48);
+    }
+
     @Transactional
     public ReportContractDtos.OnDemandReportResponse save(ReportContractDtos.OnDemandReportRequest req) {
         if (req == null || req.idempotencyKey() == null || req.idempotencyKey().isBlank()) {
@@ -46,7 +72,7 @@ public class ReportOnDemandService {
         if (req.scopeKey() == null || req.scopeKey().isBlank()) {
             throw new BusinessException(400, "缺少按需报告范围 scopeKey");
         }
-        String runId = "ondemand:" + ReportDigest.sha256(req.idempotencyKey().trim()).substring(0, 48);
+        String runId = runIdFor(req.idempotencyKey());
 
         Map<String, Object> payload = buildVersionPayload(req);
         String bodyJson = json(payload);

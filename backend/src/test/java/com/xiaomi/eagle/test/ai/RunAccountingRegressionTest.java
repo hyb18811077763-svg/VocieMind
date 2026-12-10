@@ -51,7 +51,8 @@ class RunAccountingRegressionTest {
         when(dataset.getDatasetVersion()).thenReturn("dataset-v1");
         when(datasetService.current()).thenReturn(dataset);
         service = new AiConversationService(conversationRepository, messageRepository, runRepository,
-                datasetService, new AiProperties(), new ObjectMapper(),
+                datasetService, mock(com.xiaomi.eagle.repository.CommentRepository.class),
+                new AiProperties(), new ObjectMapper(),
                 new com.xiaomi.eagle.ai.routing.RouterPromptProvider());
     }
 

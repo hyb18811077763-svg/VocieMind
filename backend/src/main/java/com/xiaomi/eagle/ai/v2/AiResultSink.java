@@ -20,6 +20,11 @@ public interface AiResultSink {
     /** 滑动窗口历史（轮数/字符上限来自请求快照）。 */
     String history(String sessionId, AiRuntimeSettings settings);
 
+    /** 带当前请求的上下文组装（默认退回会话级历史，测试实现无需改动）。 */
+    default String history(AiRequestRecord record, AiRuntimeSettings settings) {
+        return record == null ? "" : history(record.getSessionId(), settings);
+    }
+
     /**
      * 成功收尾：写 ASSISTANT 消息 + 运行记录 SUCCEEDED。
      *

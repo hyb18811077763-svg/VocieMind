@@ -35,8 +35,8 @@ public class OfficialProjectionConsumer implements SmartLifecycle {
     private final OfficialProjectionProperties properties;
     private final OfficialProjectionMessageHandler handler;
 
-    @Value("${eagle.mq.official.transport:rocketmq}")
-    private String transportMode = "rocketmq";
+    @Value("${eagle.mq.official.transport:rabbitmq}")
+    private String transportMode = "rabbitmq";
 
     private DefaultMQPushConsumer consumer;
     private volatile boolean running;

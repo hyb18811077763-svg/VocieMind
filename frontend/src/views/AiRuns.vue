@@ -2,37 +2,23 @@
   <div class="runs">
     <header class="runs__head">
       <h2>AI 调用记录</h2>
-      <p>只显示当前浏览器的记录；未开启 <code>EAGLE_AI_DEMO_MONITOR_ENABLED</code> 时接口返回 404。</p>
+      <p>显示当前浏览器的请求。统计范围为最近 7 天。</p>
     </header>
 
-    <el-alert v-if="disabled" type="info" :closable="false" title="运行记录未开启" show-icon />
+    <el-alert v-if="loadError" type="error" :closable="false" :title="loadError" show-icon />
 
     <template v-else>
       <div class="runs__stats" v-loading="loading">
         <div class="stat"><span>请求总数</span><b>{{ stats.total }}</b></div>
-        <div class="stat"><span>AI 成功</span><b>{{ stats.aiSucceeded }}</b></div>
-        <div class="stat"><span>规则兜底</span><b>{{ stats.ruleFallback }}</b></div>
+        <div class="stat"><span>成功</span><b>{{ stats.succeeded }}</b></div>
         <div class="stat"><span>失败 / 取消</span><b>{{ stats.failed }} / {{ stats.cancelled }}</b></div>
-        <div class="stat"><span>平均 / P95 耗时</span><b>{{ stats.avgElapsedMs }} / {{ stats.p95ElapsedMs }} ms</b></div>
-        <div class="stat"><span>Token（输入/输出）</span><b>{{ stats.inputTokens }} / {{ stats.outputTokens }}</b></div>
-        <div class="stat"><span>usage 缺失</span><b>{{ stats.usageMissing }}</b></div>
       </div>
 
       <el-table :data="runs" size="small" empty-text="暂无记录">
         <el-table-column prop="startedAt" label="开始时间" width="180" />
         <el-table-column prop="state" label="状态" width="110" />
-        <el-table-column prop="provider" label="来源" width="110" />
-        <el-table-column label="数据源" width="120">
-          <template #default="{ row }">
-            <el-tag v-for="s in row.dataSources || []" :key="s" size="small" :type="s === 'ES' ? 'success' : 'info'" effect="plain">
-              {{ s }}
-            </el-tag>
-            <span v-if="!(row.dataSources || []).length" class="muted">—</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="工具轨迹" min-width="220">
-          <template #default="{ row }">{{ (row.tools || []).join(' → ') || '—' }}</template>
-        </el-table-column>
+        <el-table-column prop="modelCalls" label="模型调用" width="110" />
+        <el-table-column prop="toolCalls" label="工具调用" width="110" />
         <el-table-column prop="elapsedMs" label="耗时(ms)" width="100" />
         <el-table-column label="兜底/错误" min-width="200">
           <template #default="{ row }">{{ row.fallbackReason || row.errorCode || '—' }}</template>
@@ -47,12 +33,9 @@ import { onMounted, ref } from 'vue'
 import { conversationApi } from '@/api'
 
 const loading = ref(false)
-const disabled = ref(false)
+const loadError = ref('')
 const runs = ref([])
-const stats = ref({
-  total: 0, aiSucceeded: 0, ruleFallback: 0, failed: 0, cancelled: 0,
-  avgElapsedMs: 0, p95ElapsedMs: 0, inputTokens: 0, outputTokens: 0, usageMissing: 0
-})
+const stats = ref({ total: 0, succeeded: 0, failed: 0, cancelled: 0 })
 
 onMounted(async () => {
   loading.value = true
@@ -67,9 +50,7 @@ onMounted(async () => {
     }))
     stats.value = { ...stats.value, ...(summary || {}) }
   } catch (e) {
-    if (e?.response?.status === 404) {
-      disabled.value = true
-    }
+    loadError.value = e?.response?.data?.message || e.message || '加载调用记录失败'
   } finally {
     loading.value = false
   }

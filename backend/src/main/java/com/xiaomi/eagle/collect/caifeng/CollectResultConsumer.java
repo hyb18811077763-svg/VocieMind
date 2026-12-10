@@ -37,8 +37,8 @@ public class CollectResultConsumer implements SmartLifecycle {
     private final CollectResultService resultService;
     private final CollectV3Properties properties;
 
-    @Value("${eagle.mq.collect.transport:rocketmq}")
-    private String transportMode = "rocketmq";
+    @Value("${eagle.mq.collect.transport:rabbitmq}")
+    private String transportMode = "rabbitmq";
 
     private DefaultMQPushConsumer consumer;
     private volatile boolean running;
